@@ -21,6 +21,8 @@ services:
     environment:
       CONTEXT_DETECTIVE_HOST: 0.0.0.0
       CONTEXT_DETECTIVE_PORT: 8000
+      CONTEXT_DETECTIVE_LOCAL_AUTH_ENABLED: "true"
+      CONTEXT_DETECTIVE_UPLOAD_DIRECTORY: /app/runtime/uploads
       DATABASE_URL: postgresql+psycopg://context_detective:context_detective@db:5432/context_detective
     ports:
       - "127.0.0.1:8000:8000"

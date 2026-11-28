@@ -1,0 +1,248 @@
+openapi: 3.1.0
+info:
+  title: Context Detective API
+  version: 1.0.0
+  description: |
+    Planned investigation API. Only GET /health is implemented in milestone 1.
+    Authentication and ownership enforcement are deployment requirements. A local-only
+    bypass, if ever added, must be explicitly configured and must not trust a client user ID.
+servers:
+  - url: http://127.0.0.1:8000
+paths:
+  /health:
+    get:
+      summary: Local service health check
+      operationId: getHealth
+      responses:
+        '200':
+          description: Service is running.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+  /api/v1/investigations:
+    post:
+      summary: Queue an investigation
+      operationId: createInvestigation
+      description: |
+        Planned endpoint; not implemented in milestone 1. Idempotency-Key is intended
+        for user-scoped replay of the same request and is not implemented yet.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [claim, image]
+              properties:
+                claim:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+                image:
+                  type: string
+                  format: binary
+                  description: PNG, JPEG, or WebP image; maximum 10 MiB.
+                timezone:
+                  type: string
+                  description: IANA timezone identifier.
+                  default: UTC
+            encoding:
+              image:
+                contentType: image/png, image/jpeg, image/webp
+      responses:
+        '202':
+          description: Investigation accepted and queued.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateInvestigationResponse'
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '413': { $ref: '#/components/responses/Error' }
+        '415': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+    get:
+      summary: List investigations
+      operationId: listInvestigations
+      description: Planned endpoint; not implemented in milestone 1. Results are newest first, then deterministically by investigation_id.
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+        - name: cursor
+          in: query
+          schema: { type: string }
+          description: Opaque pagination cursor.
+      responses:
+        '200':
+          description: Investigation summaries.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvestigationPage'
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/v1/investigations/{investigation_id}:
+    get:
+      summary: Get an investigation
+      operationId: getInvestigation
+      description: Planned endpoint; not implemented in milestone 1.
+      parameters:
+        - name: investigation_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Investigation state and completed report when available.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Investigation'
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+components:
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema: { type: string, minLength: 1, maxLength: 255 }
+      description: Planned user-scoped replay key. Not implemented in milestone 1.
+  responses:
+    Error:
+      description: Safe standard API error.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+  schemas:
+    Health:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: { type: string, const: ok }
+    CreateInvestigationResponse:
+      type: object
+      additionalProperties: false
+      required: [investigation_id, status]
+      properties:
+        investigation_id: { type: string, format: uuid }
+        status: { type: string, const: queued }
+    InvestigationStatus:
+      type: string
+      enum: [queued, running, completed, failed]
+    InvestigationStage:
+      type: string
+      enum: [extracting, retrieving, searching_web, verifying, reporting]
+    InvestigationSummary:
+      type: object
+      additionalProperties: false
+      required: [investigation_id, claim, status, stage, created_at, updated_at]
+      properties:
+        investigation_id: { type: string, format: uuid }
+        claim: { type: string }
+        status: { $ref: '#/components/schemas/InvestigationStatus' }
+        stage:
+          oneOf:
+            - $ref: '#/components/schemas/InvestigationStage'
+            - type: 'null'
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    Investigation:
+      type: object
+      additionalProperties: false
+      required: [investigation_id, claim, status, stage, created_at, updated_at, report, error]
+      properties:
+        investigation_id: { type: string, format: uuid }
+        claim: { type: string }
+        status: { $ref: '#/components/schemas/InvestigationStatus' }
+        stage:
+          oneOf:
+            - $ref: '#/components/schemas/InvestigationStage'
+            - type: 'null'
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        report:
+          oneOf:
+            - $ref: '#/components/schemas/Report'
+            - type: 'null'
+        error:
+          oneOf:
+            - $ref: '#/components/schemas/ErrorDetail'
+            - type: 'null'
+    InvestigationPage:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/InvestigationSummary' }
+        next_cursor:
+          oneOf:
+            - type: string
+            - type: 'null'
+    Report:
+      type: object
+      additionalProperties: false
+      required: [verdict, summary, evidence, limitations]
+      properties:
+        verdict:
+          type: string
+          enum: [supported, contradicted, insufficient_evidence]
+        summary: { type: string }
+        evidence:
+          type: array
+          items: { $ref: '#/components/schemas/Evidence' }
+        limitations:
+          type: array
+          items: { type: string }
+    Evidence:
+      type: object
+      additionalProperties: false
+      required: [id, title, source_url, image_url, published_at, excerpt, relationship]
+      properties:
+        id: { type: string, minLength: 1 }
+        title: { type: string }
+        source_url: { type: string, format: uri, pattern: '^https?://' }
+        image_url:
+          oneOf:
+            - type: string
+              format: uri
+              pattern: '^https?://'
+            - type: 'null'
+        published_at:
+          oneOf:
+            - type: string
+              format: date-time
+            - type: 'null'
+        excerpt: { type: string }
+        relationship:
+          type: string
+          enum: [supports, contradicts, context]
+    ErrorDetail:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code: { type: string }
+        message: { type: string }
+    ErrorResponse:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error: { $ref: '#/components/schemas/ErrorDetail' }

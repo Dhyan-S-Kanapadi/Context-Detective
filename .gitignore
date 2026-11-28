@@ -1,0 +1,58 @@
+# Environment files (keep placeholder examples versioned)
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# Credentials and private keys
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+service-account*.json
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+.venv/
+venv/
+env/
+ENV/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+htmlcov/
+.coverage
+.coverage.*
+coverage.xml
+
+# Node.js / Next.js
+node_modules/
+.next/
+out/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+coverage/
+
+# Local data, databases, models, and evidence uploads
+*.db
+*.sqlite
+*.sqlite3
+data/
+uploads/
+evidence/
+models/
+downloaded_models/
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

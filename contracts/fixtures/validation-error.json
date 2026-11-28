@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "invalid_claim",
+    "message": "claim must not be empty"
+  }
+}

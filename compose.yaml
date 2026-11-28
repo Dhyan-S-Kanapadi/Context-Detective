@@ -1,0 +1,50 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: context_detective
+      POSTGRES_USER: context_detective
+      POSTGRES_PASSWORD: context_detective
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - context_detective_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U context_detective -d context_detective"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: ./apps/api
+    environment:
+      CONTEXT_DETECTIVE_HOST: 0.0.0.0
+      CONTEXT_DETECTIVE_PORT: 8000
+      CONTEXT_DETECTIVE_LOCAL_AUTH_ENABLED: "true"
+      CONTEXT_DETECTIVE_UPLOAD_DIRECTORY: /app/runtime/uploads
+      DATABASE_URL: postgresql+psycopg://context_detective:context_detective@db:5432/context_detective
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - context_detective_uploads:/app/runtime/uploads
+
+  worker:
+    build:
+      context: ./apps/api
+    command: ["sh", "-c", "alembic upgrade head && python -m app.run_worker"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://context_detective:context_detective@db:5432/context_detective
+      CONTEXT_DETECTIVE_UPLOAD_DIRECTORY: /app/runtime/uploads
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - context_detective_uploads:/app/runtime/uploads
+
+volumes:
+  context_detective_pgdata:
+  context_detective_uploads:

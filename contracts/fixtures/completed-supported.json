@@ -1,0 +1,23 @@
+{
+  "investigation_id": "33333333-3333-4333-8333-333333333333",
+  "claim": "A synthetic image shows a city park.",
+  "status": "completed",
+  "stage": null,
+  "created_at": "2026-01-15T10:03:00Z",
+  "updated_at": "2026-01-15T10:04:00Z",
+  "report": {
+    "verdict": "supported",
+    "summary": "Synthetic development example only.",
+    "evidence": [{
+      "id": "synthetic-evidence-1",
+      "title": "Synthetic park record",
+      "source_url": "https://example.com/synthetic-park",
+      "image_url": "https://images.example.com/synthetic-park.jpg",
+      "published_at": "2025-12-01T09:00:00Z",
+      "excerpt": "Synthetic example text; not real-world evidence.",
+      "relationship": "supports"
+    }],
+    "limitations": ["Development fixture; no real investigation was performed."]
+  },
+  "error": null
+}

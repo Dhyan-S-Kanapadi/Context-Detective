@@ -2,8 +2,8 @@
 
 ## Implemented
 
-- Milestone 1 foundation branch with project guidance, OpenAPI v1, synthetic fixtures, a health-only FastAPI service, and local Compose definition.
-- No investigation business endpoints, persistence, workers, retrieval, providers, frontend, or AWS resources.
+- Milestone 2 backend foundation: SQLAlchemy models and Alembic migration, local image storage, local-only server-derived identity, planned investigation routes, and a separate worker process.
+- The default runner ends jobs with `pipeline_not_implemented`; it never manufactures a factual report.
 
 ## Checks
 
@@ -11,10 +11,11 @@
 - `docker compose config`: passed.
 - Local FastAPI runtime check: passed, `GET /health` returned `{"status":"ok"}`; the temporary server was stopped.
 - Docker runtime health check: blocked because Docker Desktop's Linux engine was not running (`//./pipe/dockerDesktopLinuxEngine` was unavailable). No services were started and no volumes were deleted.
+- Milestone 2 PostgreSQL integration tests are blocked by the same unavailable Docker engine. SQLite was not substituted for PostgreSQL locking/recovery coverage.
 
 ## Limitations and next step
 
-Only `GET /health` is runnable. The planned investigation endpoints are contract-only. Milestone 2 adds PostgreSQL-backed durable jobs and lifecycle handling.
+PostgreSQL integration execution remains unverified until Docker Desktop's Linux engine runs. Retrieval, web search, embeddings, verification, frontend, and AWS remain out of scope.
 
 ## Frontend handoff
 

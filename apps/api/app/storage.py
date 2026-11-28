@@ -28,12 +28,14 @@ async def save_upload(upload: UploadFile, directory: str) -> tuple[str, str, int
             with Image.open(temporary) as image:
                 image.verify()
                 media_type = {"PNG": "image/png", "JPEG": "image/jpeg", "WEBP": "image/webp"}.get(image.format)
-        except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
+        except (UnidentifiedImageError, OSError, SyntaxError, Image.DecompressionBombError):
             media_type = None
         if media_type is None:
             raise HTTPException(415, detail="image must decode as PNG, JPEG, or WebP")
         key = f"original/{uuid.uuid4().hex}"
-        os.replace(temporary, root / key)
+        destination = root / key
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(temporary, destination)
         return key, digest.hexdigest(), size, media_type
     except Exception:
         temporary.unlink(missing_ok=True)

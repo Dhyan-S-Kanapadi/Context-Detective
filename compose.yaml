@@ -27,23 +27,33 @@ services:
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
-      db:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     volumes:
       - context_detective_uploads:/app/runtime/uploads
 
   worker:
     build:
       context: ./apps/api
-    command: ["sh", "-c", "alembic upgrade head && python -m app.run_worker"]
+    command: ["python", "-m", "app.run_worker"]
     environment:
       DATABASE_URL: postgresql+psycopg://context_detective:context_detective@db:5432/context_detective
       CONTEXT_DETECTIVE_UPLOAD_DIRECTORY: /app/runtime/uploads
     depends_on:
-      db:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     volumes:
       - context_detective_uploads:/app/runtime/uploads
+
+  migrate:
+    build:
+      context: ./apps/api
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://context_detective:context_detective@db:5432/context_detective
+    depends_on:
+      db:
+        condition: service_healthy
 
 volumes:
   context_detective_pgdata:

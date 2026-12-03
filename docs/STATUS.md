@@ -12,6 +12,7 @@
 - Local FastAPI runtime check: passed, `GET /health` returned `{"status":"ok"}`; the temporary server was stopped.
 - Docker runtime health check: blocked because Docker Desktop's Linux engine was not running (`//./pipe/dockerDesktopLinuxEngine` was unavailable). No services were started and no volumes were deleted.
 - Milestone 2 PostgreSQL integration tests are blocked by the same unavailable Docker engine. SQLite was not substituted for PostgreSQL locking/recovery coverage.
+- Evidence persistence/storage checkpoint: isolated Compose PostgreSQL ran `tests/test_evidence_postgres.py` with 5 passing tests, including fresh-session byte/hash readback, real constraint-failure compensation, and failed replacement preservation. Original-byte storage uses staged unique keys; ambiguous commit reconciliation remains pending.
 
 ## Limitations and next step
 

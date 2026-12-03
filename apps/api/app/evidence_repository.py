@@ -1,18 +1,56 @@
 import uuid
 from dataclasses import dataclass
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from .models import EvidenceImage, EvidencePassage, EvidenceSource
 
-def commit_with_finalized_files(session, store, finalized_keys, operation):
-    """Commit metadata; on a known failed transaction compensate only this operation's keys."""
+def _compensate_finalized_files(store, finalized_keys):
+    """Best-effort cleanup must never obscure the database failure."""
+    for key in finalized_keys:
+        try:
+            store.compensate(key, None)
+        except Exception:
+            pass
+
+
+def _rollback_safely(session):
+    """Return the client session to a usable state without hiding the cause."""
+    try:
+        session.rollback()
+    except Exception:
+        pass
+
+
+def commit_with_finalized_files(session, store, finalized_keys, operation, operation_id=None):
+    """Commit metadata and compensate only when a rollback is certain.
+
+    Errors before ``commit`` cannot have committed metadata. PostgreSQL reports
+    constraint rejection as ``IntegrityError``; all other commit errors are
+    treated as uncertain because a lost connection can occur after the server
+    commits but before the client receives acknowledgement.
+    """
+    operation_id = operation_id or uuid.uuid4().hex
     try:
         result = operation()
+    except Exception:
+        _rollback_safely(session)
+        _compensate_finalized_files(store, finalized_keys)
+        raise
+
+    try:
         session.commit()
         return result
-    except Exception:
-        session.rollback()
-        for key in finalized_keys:
-            store.compensate(key, None)
+    except IntegrityError:
+        _rollback_safely(session)
+        _compensate_finalized_files(store, finalized_keys)
+        raise
+    except Exception as exc:
+        # rollback only resets the client session; it cannot prove COMMIT failed.
+        _rollback_safely(session)
+        try:
+            store.record_reconciliation_needed(operation_id, finalized_keys, type(exc).__name__)
+        except Exception:
+            pass
         raise
 
 @dataclass(frozen=True)

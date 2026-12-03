@@ -1,5 +1,6 @@
 """Original-byte evidence storage with staged writes and explicit compensation."""
 import hashlib
+import json
 import os
 import uuid
 from pathlib import Path
@@ -62,3 +63,9 @@ class EvidenceStore:
     def compensate(self, key: str | None, staged: Path | None) -> None:
         if staged: staged.unlink(missing_ok=True)
         if key: (self.root / key).unlink(missing_ok=True)
+
+    def record_reconciliation_needed(self, operation_id: str, keys, error_type: str) -> None:
+        """Persist a non-transactional, content-free record for retained files."""
+        record = {"operation_id": operation_id, "storage_keys": list(keys), "error_type": error_type}
+        with (self.root / ".reconciliation-needed.jsonl").open("a", encoding="utf-8") as ledger:
+            ledger.write(json.dumps(record, sort_keys=True) + "\n")

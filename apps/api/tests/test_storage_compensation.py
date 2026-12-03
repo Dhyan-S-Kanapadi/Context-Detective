@@ -1,8 +1,11 @@
 import hashlib
+import json
 from pathlib import Path
 
 import pytest
+from sqlalchemy.exc import IntegrityError, OperationalError
 
+from app.evidence_repository import commit_with_finalized_files
 from app.evidence_storage import EvidenceStore
 
 
@@ -36,3 +39,30 @@ def test_failed_update_preserves_previous_original(tmp_path: Path) -> None:
     old_key, _ = _finalize(store, previous); new_key, _ = _finalize(store, replacement)
     store.compensate(new_key, None)
     assert store.read(old_key) == b"previous"
+
+
+class _UnknownCommitSession:
+    def __init__(self): self.rollbacks = 0
+    def commit(self): raise OperationalError("COMMIT", {}, ConnectionError("connection lost"))
+    def rollback(self): self.rollbacks += 1
+
+
+def test_unknown_commit_error_retains_files_and_records_reconciliation(tmp_path: Path) -> None:
+    store = EvidenceStore(str(tmp_path / "store")); source = tmp_path / "new"; source.write_bytes(b"new")
+    key, _ = _finalize(store, source); session = _UnknownCommitSession()
+    with pytest.raises(OperationalError):
+        commit_with_finalized_files(session, store, [key], lambda: None, operation_id="op-uncertain")
+    assert session.rollbacks == 1
+    assert store.read(key) == b"new"
+    assert json.loads((tmp_path / "store" / ".reconciliation-needed.jsonl").read_text()) == {
+        "error_type": "OperationalError", "operation_id": "op-uncertain", "storage_keys": [key]
+    }
+
+
+def test_cleanup_error_does_not_mask_known_database_error(tmp_path: Path, monkeypatch) -> None:
+    store = EvidenceStore(str(tmp_path / "store")); source = tmp_path / "new"; source.write_bytes(b"new")
+    key, _ = _finalize(store, source)
+    monkeypatch.setattr(store, "compensate", lambda *_: (_ for _ in ()).throw(OSError("cleanup failed")))
+    with pytest.raises(IntegrityError):
+        commit_with_finalized_files(_UnknownCommitSession(), store, [key], lambda: (_ for _ in ()).throw(IntegrityError("INSERT", {}, Exception())))
+    assert store.read(key) == b"new"

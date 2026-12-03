@@ -3,6 +3,18 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from .models import EvidenceImage, EvidencePassage, EvidenceSource
 
+def commit_with_finalized_files(session, store, finalized_keys, operation):
+    """Commit metadata; on a known failed transaction compensate only this operation's keys."""
+    try:
+        result = operation()
+        session.commit()
+        return result
+    except Exception:
+        session.rollback()
+        for key in finalized_keys:
+            store.compensate(key, None)
+        raise
+
 @dataclass(frozen=True)
 class SourceInput:
     source_url: str

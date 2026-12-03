@@ -4,6 +4,7 @@ Set POSTGRES_TEST_DATABASE_URL to a disposable migrated PostgreSQL database.
 SQLite is intentionally not supported here.
 """
 import os
+import uuid
 
 import pytest
 from sqlalchemy import create_engine, text
@@ -21,7 +22,7 @@ def test_source_records_commit_and_repeat_is_idempotent() -> None:
     assert DATABASE_URL and DATABASE_URL.startswith("postgresql")
     engine = create_engine(DATABASE_URL)
     Session = sessionmaker(bind=engine)
-    item = SourceInput("https://example.com/source", "Synthetic", "a" * 64, "curated", None)
+    item = SourceInput(f"https://example.com/source/{uuid.uuid4()}", "Synthetic", "a" * 64, "curated", None)
     with Session.begin() as session:
         source, action = create_source_with_records(session, item, [(0, "synthetic text", "b" * 64, "v1")], [("evidence/a.png", "c" * 64, "image/png", 2, 2, None)])
         source_id = source.id

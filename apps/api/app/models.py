@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import DateTime, ForeignKey, Integer, JSON, String, Text, UniqueConstraint, func
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
 
@@ -62,9 +62,40 @@ class EvidenceSource(Base):
     visibility: Mapped[str] = mapped_column(String(16), default="curated", index=True)
     source_url: Mapped[str] = mapped_column(Text)
     title: Mapped[str] = mapped_column(Text)
-    content_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    source_identity: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    content_hash: Mapped[str] = mapped_column(String(64))
+    publication_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    event_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    license_metadata: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     provenance: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+    passages: Mapped[list["EvidencePassage"]] = relationship(cascade="all, delete-orphan")
+    images: Mapped[list["EvidenceImage"]] = relationship(cascade="all, delete-orphan")
+
+
+class EvidencePassage(Base):
+    __tablename__ = "evidence_passages"
+    __table_args__ = (UniqueConstraint("source_id", "position", name="uq_passage_source_position"),)
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    source_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("evidence_sources.id", ondelete="CASCADE"))
+    position: Mapped[int] = mapped_column(Integer)
+    text: Mapped[str] = mapped_column(Text)
+    content_hash: Mapped[str] = mapped_column(String(64))
+    chunking_version: Mapped[str] = mapped_column(String(64))
+
+
+class EvidenceImage(Base):
+    __tablename__ = "evidence_images"
+    __table_args__ = (UniqueConstraint("source_id", "storage_key", name="uq_image_source_storage"),)
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    source_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("evidence_sources.id", ondelete="CASCADE"))
+    storage_key: Mapped[str] = mapped_column(String(255))
+    content_hash: Mapped[str] = mapped_column(String(64))
+    mime_type: Mapped[str] = mapped_column(String(64))
+    width: Mapped[int] = mapped_column(Integer)
+    height: Mapped[int] = mapped_column(Integer)
+    caption: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class EvidenceArtifact(Base):

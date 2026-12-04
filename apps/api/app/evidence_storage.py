@@ -1,0 +1,74 @@
+"""Original-byte evidence storage with staged writes and explicit compensation."""
+import hashlib
+import json
+import os
+import uuid
+from pathlib import Path
+from PIL import Image, UnidentifiedImageError
+
+MAX_BYTES = 10 * 1024 * 1024
+
+
+class EvidenceStore:
+    def __init__(self, root: str, create: bool = True):
+        self.root = Path(root).resolve()
+        if create:
+            (self.root / ".staging").mkdir(parents=True, exist_ok=True)
+
+    def validate_import(self, source: Path, import_root: Path, kind: str) -> None:
+        root = import_root.resolve()
+        if source.is_absolute() or source.is_symlink():
+            raise ValueError("absolute paths and symlinks are not accepted")
+        resolved = (root / source).resolve()
+        if root not in resolved.parents or not resolved.is_file():
+            raise ValueError("source must stay under import root")
+        if resolved.stat().st_size > MAX_BYTES:
+            raise ValueError("evidence file exceeds 10 MiB")
+        if kind == "text":
+            try: resolved.read_text(encoding="utf-8-sig")
+            except UnicodeDecodeError as exc: raise ValueError("text must be UTF-8") from exc
+        elif kind == "image":
+            try:
+                with Image.open(resolved) as image:
+                    image.verify()
+                    if image.format not in {"PNG", "JPEG", "WEBP"} or image.width * image.height > 40_000_000:
+                        raise ValueError("unsupported or excessive image")
+            except (UnidentifiedImageError, OSError, SyntaxError) as exc: raise ValueError("invalid image") from exc
+        else: raise ValueError("unsupported evidence type")
+
+    def stage(self, source: Path) -> tuple[Path, str, int]:
+        staged = self.root / ".staging" / f"{uuid.uuid4().hex}.part"
+        digest, size = hashlib.sha256(), 0
+        with source.open("rb") as incoming, staged.open("xb") as outgoing:
+            while chunk := incoming.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_BYTES:
+                    staged.unlink(missing_ok=True)
+                    raise ValueError("evidence file exceeds 10 MiB")
+                digest.update(chunk); outgoing.write(chunk)
+        return staged, digest.hexdigest(), size
+
+    def finalize(self, staged: Path, digest: str) -> str:
+        key = f"original/{digest[:2]}/{uuid.uuid4().hex}"
+        destination = self.root / key
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(staged, destination)
+        return key
+
+    def read(self, key: str) -> bytes:
+        if not key.startswith("original/"):
+            raise ValueError("invalid storage key")
+        path = (self.root / key).resolve()
+        if self.root not in path.parents:
+            raise ValueError("invalid storage key")
+        return path.read_bytes()
+
+    def compensate(self, key: str | None, staged: Path | None) -> None:
+        if staged: staged.unlink(missing_ok=True)
+        if key: (self.root / key).unlink(missing_ok=True)
+
+    def record_reconciliation_needed(self, operation_id: str, keys, error_type: str) -> None:
+        """Persist a non-transactional, content-free record for retained files."""
+        record = {"operation_id": operation_id, "storage_keys": list(keys), "error_type": error_type}
+        with (self.root / ".reconciliation-needed.jsonl").open("a", encoding="utf-8") as ledger:
+            ledger.write(json.dumps(record, sort_keys=True) + "\n")

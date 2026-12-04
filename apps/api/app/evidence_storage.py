@@ -10,9 +10,10 @@ MAX_BYTES = 10 * 1024 * 1024
 
 
 class EvidenceStore:
-    def __init__(self, root: str):
+    def __init__(self, root: str, create: bool = True):
         self.root = Path(root).resolve()
-        (self.root / ".staging").mkdir(parents=True, exist_ok=True)
+        if create:
+            (self.root / ".staging").mkdir(parents=True, exist_ok=True)
 
     def validate_import(self, source: Path, import_root: Path, kind: str) -> None:
         root = import_root.resolve()
@@ -21,6 +22,8 @@ class EvidenceStore:
         resolved = (root / source).resolve()
         if root not in resolved.parents or not resolved.is_file():
             raise ValueError("source must stay under import root")
+        if resolved.stat().st_size > MAX_BYTES:
+            raise ValueError("evidence file exceeds 10 MiB")
         if kind == "text":
             try: resolved.read_text(encoding="utf-8-sig")
             except UnicodeDecodeError as exc: raise ValueError("text must be UTF-8") from exc

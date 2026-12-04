@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "records": [
+    {
+      "source_identity": "synthetic-example-001",
+      "source_url": "https://example.test/synthetic-example-001",
+      "title": "Synthetic local evidence",
+      "article_path": "article.txt",
+      "images": [{"path": "image.png", "caption": "Synthetic red square"}],
+      "publication_at": "2026-01-01T00:00:00Z",
+      "provenance": {"kind": "synthetic-example"},
+      "license_metadata": {"usage": "test-only"}
+    }
+  ]
+}

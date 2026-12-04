@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy.exc import IntegrityError, OperationalError
 
-from app.evidence_repository import commit_with_finalized_files
+from app.evidence_repository import UncertainCommitError, commit_with_finalized_files
 from app.evidence_storage import EvidenceStore
 
 
@@ -50,7 +50,7 @@ class _UnknownCommitSession:
 def test_unknown_commit_error_retains_files_and_records_reconciliation(tmp_path: Path) -> None:
     store = EvidenceStore(str(tmp_path / "store")); source = tmp_path / "new"; source.write_bytes(b"new")
     key, _ = _finalize(store, source); session = _UnknownCommitSession()
-    with pytest.raises(OperationalError):
+    with pytest.raises(UncertainCommitError):
         commit_with_finalized_files(session, store, [key], lambda: None, operation_id="op-uncertain")
     assert session.rollbacks == 1
     assert store.read(key) == b"new"

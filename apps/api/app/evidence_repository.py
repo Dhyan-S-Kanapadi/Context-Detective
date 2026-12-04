@@ -51,7 +51,11 @@ def commit_with_finalized_files(session, store, finalized_keys, operation, opera
             store.record_reconciliation_needed(operation_id, finalized_keys, type(exc).__name__)
         except Exception:
             pass
-        raise
+        raise UncertainCommitError(operation_id) from exc
+
+
+class UncertainCommitError(RuntimeError):
+    """The server may have committed metadata after the client lost contact."""
 
 @dataclass(frozen=True)
 class SourceInput:
@@ -60,17 +64,24 @@ class SourceInput:
     content_hash: str
     visibility: str
     owner_scope: str | None
+    source_identity: str | None = None
+    publication_at: object | None = None
+    event_at: object | None = None
+    license_metadata: dict | None = None
+    provenance: dict | None = None
 
 def upsert_source(session, item: SourceInput):
     if item.visibility == "private" and not item.owner_scope:
         raise ValueError("private evidence requires an owner")
-    identity = item.source_url
+    identity = item.source_identity or item.source_url
     found = session.execute(select(EvidenceSource).where(EvidenceSource.owner_scope == item.owner_scope, EvidenceSource.visibility == item.visibility, EvidenceSource.source_identity == identity)).scalar_one_or_none()
     if found:
         if found.content_hash == item.content_hash: return found, "unchanged"
         found.title, found.content_hash = item.title, item.content_hash
+        found.source_url, found.publication_at, found.event_at = item.source_url, item.publication_at, item.event_at
+        found.license_metadata, found.provenance = item.license_metadata, item.provenance
         return found, "updated"
-    source = EvidenceSource(owner_scope=item.owner_scope, visibility=item.visibility, source_url=item.source_url, source_identity=identity, title=item.title, content_hash=item.content_hash)
+    source = EvidenceSource(owner_scope=item.owner_scope, visibility=item.visibility, source_url=item.source_url, source_identity=identity, title=item.title, content_hash=item.content_hash, publication_at=item.publication_at, event_at=item.event_at, license_metadata=item.license_metadata, provenance=item.provenance)
     session.add(source); session.flush()
     return source, "created"
 

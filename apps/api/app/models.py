@@ -3,6 +3,7 @@ from datetime import datetime
 
 from sqlalchemy import DateTime, ForeignKey, Integer, JSON, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+from pgvector.sqlalchemy import Vector
 
 from .db import Base
 
@@ -96,6 +97,33 @@ class EvidenceImage(Base):
     width: Mapped[int] = mapped_column(Integer)
     height: Mapped[int] = mapped_column(Integer)
     caption: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class EmbeddingCache(Base):
+    __tablename__ = "embedding_cache"
+    __table_args__ = (UniqueConstraint("cache_key", name="uq_embedding_cache_key"),)
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    cache_key: Mapped[str] = mapped_column(String(64))
+    content_hash: Mapped[str] = mapped_column(String(64), index=True)
+    modality: Mapped[str] = mapped_column(String(16))
+    model: Mapped[str] = mapped_column(String(255))
+    revision: Mapped[str] = mapped_column(String(64))
+    preprocessing_version: Mapped[str] = mapped_column(String(64))
+    dimension: Mapped[int] = mapped_column(Integer)
+    vector: Mapped[list[float]] = mapped_column(Vector(512))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class EvidenceEmbedding(Base):
+    __tablename__ = "evidence_embeddings"
+    __table_args__ = (UniqueConstraint("passage_id", "segment_index", "cache_id", name="uq_embedding_passage_segment_cache"), UniqueConstraint("image_id", "cache_id", name="uq_embedding_image_cache"))
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    cache_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("embedding_cache.id", ondelete="RESTRICT"))
+    passage_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("evidence_passages.id", ondelete="CASCADE"), nullable=True)
+    image_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("evidence_images.id", ondelete="CASCADE"), nullable=True)
+    segment_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    segmentation_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class EvidenceArtifact(Base):

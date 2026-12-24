@@ -1,3 +1,4 @@
+import hashlib
 import os
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -85,6 +86,52 @@ def test_private_owner_isolation_and_resume(tmp_path):
         assert embed_source(factory, provider, store, identity, "private", "owner-a")["created"] == 1
         assert embed_source(factory, provider, store, identity, "private", "owner-a")["reused"] == 1
         assert provider.calls == 1
+    finally:
+        with factory.begin() as session:
+            session.execute(delete(EvidenceSource).where(EvidenceSource.id == source_id))
+            session.execute(delete(EmbeddingCache).where(EmbeddingCache.revision == identity))
+
+
+def test_failed_partial_batch_resumes_without_recomputing_completed_segment(tmp_path):
+    from app.evidence_storage import EvidenceStore
+
+    factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
+    identity = uuid.uuid4().hex
+    first, second = f"first-{identity}", f"second-{identity}"
+    class Provider:
+        text_token_limit = 77
+        def __init__(self):
+            self.identity = EmbeddingIdentity("test-model", identity, 512, "test-v1")
+            self.calls = []
+            self.fail = True
+        def segment_text(self, text): return [first, second]
+        def embed_texts(self, texts):
+            self.calls.extend(texts)
+            if texts == [second] and self.fail:
+                raise RuntimeError("injected inference failure")
+            return [[1.0] + [0.0] * 511]
+    provider = Provider()
+    with factory.begin() as session:
+        source = EvidenceSource(source_url="https://example.test", source_identity=identity, title="test", content_hash="a" * 64, visibility="private", owner_scope=identity)
+        session.add(source); session.flush()
+        passage = EvidencePassage(source_id=source.id, position=0, text=first + second, content_hash="b" * 64, chunking_version="test")
+        session.add(passage); session.flush()
+        source_id, passage_id = source.id, passage.id
+    try:
+        store = EvidenceStore(str(tmp_path / "storage"))
+        with pytest.raises(RuntimeError, match="injected inference failure"):
+            embed_source(factory, provider, store, identity, "private", identity)
+        with factory() as session:
+            links = session.execute(select(EvidenceEmbedding).where(EvidenceEmbedding.passage_id == passage_id)).scalars().all()
+            assert len(links) == 1 and links[0].segment_index == 0
+            failed_key = provider.identity.cache_key(hashlib.sha256(second.encode()).hexdigest(), "text")
+            assert session.execute(select(EmbeddingCache).where(EmbeddingCache.cache_key == failed_key)).scalar_one_or_none() is None
+        provider.fail = False
+        result = embed_source(factory, provider, store, identity, "private", identity)
+        assert (result["created"], result["reused"]) == (1, 1)
+        assert provider.calls == [first, second, second]
+        with factory() as session:
+            assert len(session.execute(select(EvidenceEmbedding).where(EvidenceEmbedding.passage_id == passage_id)).scalars().all()) == 2
     finally:
         with factory.begin() as session:
             session.execute(delete(EvidenceSource).where(EvidenceSource.id == source_id))

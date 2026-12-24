@@ -48,6 +48,18 @@ class EvidenceStore:
                 digest.update(chunk); outgoing.write(chunk)
         return staged, digest.hexdigest(), size
 
+    def stage_bytes(self, data: bytes) -> tuple[Path, str, int]:
+        if len(data) > MAX_BYTES:
+            raise ValueError("evidence file exceeds 10 MiB")
+        staged = self.root / ".staging" / f"{uuid.uuid4().hex}.part"
+        try:
+            with staged.open("xb") as outgoing:
+                outgoing.write(data)
+        except Exception:
+            staged.unlink(missing_ok=True)
+            raise
+        return staged, hashlib.sha256(data).hexdigest(), len(data)
+
     def finalize(self, staged: Path, digest: str) -> str:
         key = f"original/{digest[:2]}/{uuid.uuid4().hex}"
         destination = self.root / key

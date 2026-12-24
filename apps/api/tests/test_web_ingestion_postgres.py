@@ -1,0 +1,67 @@
+import hashlib
+import os
+import uuid
+
+import pytest
+from sqlalchemy import create_engine, delete, select
+from sqlalchemy.orm import sessionmaker
+
+from app.evidence_storage import EvidenceStore
+from app.models import EvidencePassage, EvidenceSource
+from app.safe_fetch import FetchedSource
+from app.web_ingestion import ingest_web_source
+
+DATABASE_URL = os.getenv("POSTGRES_TEST_DATABASE_URL")
+pytestmark = pytest.mark.skipif(not DATABASE_URL, reason="PostgreSQL test URL required")
+
+
+def test_web_ingestion_preserves_original_and_reimports_idempotently(tmp_path):
+    factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
+    token = uuid.uuid4().hex
+    url = f"https://example.test/{token}"
+    source = FetchedSource(url, "text/html", b"<article><p>Synthetic source text.</p></article>")
+    store = EvidenceStore(str(tmp_path / "storage"))
+    try:
+        source_id, action = ingest_web_source(factory, store, source, title="Synthetic", visibility="private", owner_scope=token)
+        assert action == "created"
+        files = list((store.root / "original").rglob("*"))
+        assert ingest_web_source(factory, store, source, title="Synthetic", visibility="private", owner_scope=token) == (source_id, "unchanged")
+        assert files == list((store.root / "original").rglob("*"))
+        with factory() as session:
+            row = session.get(EvidenceSource, source_id)
+            assert store.read(row.provenance["article_storage_key"]) == source.body
+            assert row.provenance["article_sha256"] == hashlib.sha256(source.body).hexdigest()
+            assert session.execute(select(EvidencePassage).where(EvidencePassage.source_id == source_id)).scalar_one().text == "Synthetic source text."
+        changed = FetchedSource(url, "text/html", b"<article>Updated synthetic source.</article>")
+        assert ingest_web_source(factory, store, changed, title="Synthetic", visibility="private", owner_scope=token) == (source_id, "updated")
+        with factory() as session:
+            assert session.execute(select(EvidencePassage).where(EvidencePassage.source_id == source_id)).scalar_one().text == "Updated synthetic source."
+    finally:
+        with factory.begin() as session:
+            session.execute(delete(EvidenceSource).where(EvidenceSource.owner_scope == token))
+
+
+def test_web_ingestion_requires_private_owner(tmp_path):
+    with pytest.raises(ValueError, match="owner"):
+        ingest_web_source(None, EvidenceStore(str(tmp_path / "storage")), FetchedSource("https://example.test", "text/plain", b"text"), title="test", visibility="private", owner_scope=None)
+
+
+def test_database_failure_removes_only_new_original(tmp_path, monkeypatch):
+    import app.web_ingestion as web_ingestion
+    from sqlalchemy.exc import IntegrityError
+    from app.evidence_repository import create_source_with_records
+
+    factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
+    owner = uuid.uuid4().hex
+    store = EvidenceStore(str(tmp_path / "storage"))
+    existing, digest, _ = store.stage_bytes(b"existing")
+    existing_key = store.finalize(existing, digest)
+    def duplicate_passages(session, item, passages):
+        return create_source_with_records(session, item, [passages[0], passages[0]])
+    monkeypatch.setattr(web_ingestion, "create_source_with_records", duplicate_passages)
+    with pytest.raises(IntegrityError):
+        ingest_web_source(factory, store, FetchedSource("https://example.test/" + owner, "text/plain", b"synthetic"), title="test", visibility="private", owner_scope=owner)
+    assert store.read(existing_key) == b"existing"
+    assert [p for p in (store.root / "original").rglob("*") if p.is_file()] == [store.root / existing_key]
+    with factory() as session:
+        assert session.execute(select(EvidenceSource).where(EvidenceSource.owner_scope == owner)).scalar_one_or_none() is None

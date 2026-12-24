@@ -21,10 +21,11 @@
 - Retrieval overlap sanity test: on 2026-12-24, a controlled PostgreSQL case with related flood descriptions and conflicting dates returned the intended source at rank 1 of 3 and excluded another owner's private source. The focused retrieval suite passed 5 tests. This handcrafted case is not a real-world benchmark.
 - Milestone 4 initial slice: an opt-in Tavily text-search adapter returns bounded, untrusted discovery leads. Two offline tests passed; no live provider call or worker integration has been verified.
 - Safe-fetch boundary: HTTPS-only public-address DNS validation with pinned IP and TLS hostname verification; redirects, compression, non-text responses and responses over 2 MB are rejected. The offline discovery/fetch suite passed 12 tests. Live fetching and worker integration remain unverified.
+- Source extraction: UTF-8 HTML/plain-text extraction preserves the fetched-byte SHA-256, excludes script/style and other non-content blocks, and rejects empty, unsupported, or oversized text. The offline discovery/fetch/extraction suite passed 18 tests. The simple HTML extractor is not a main-article detector and may include navigation or omit non-UTF-8 sources.
 
 ## Limitations and next step
 
-Stored retrieval requires explicit worker opt-in, installed embedding dependencies, model weights and shared upload storage. A realistic retrieval quality evaluation remains pending; the synthetic smoke is not a benchmark. Web discovery and the safe-fetch boundary are not yet connected to the worker; extraction, ingestion, image discovery and live-provider tests remain pending. Verification, frontend, and AWS remain out of scope. Automatic reconciliation of retained files after uncertain commit outcomes and garbage collection of superseded originals remain pending.
+Stored retrieval requires explicit worker opt-in, installed embedding dependencies, model weights and shared upload storage. A realistic retrieval quality evaluation remains pending; the synthetic smoke is not a benchmark. Web discovery, safe fetching and extraction are not yet connected to the worker; ingestion, image discovery and live-provider tests remain pending. Verification, frontend, and AWS remain out of scope. Automatic reconciliation of retained files after uncertain commit outcomes and garbage collection of superseded originals remain pending.
 
 ## Frontend handoff
 

@@ -85,3 +85,23 @@ def test_discovery_service_persists_private_source(tmp_path):
     finally:
         with factory.begin() as session:
             session.execute(delete(EvidenceSource).where(EvidenceSource.owner_scope == owner))
+
+
+def test_expired_lease_cannot_ingest(tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from app.models import Investigation, Job
+    from app.web_ingestion import LeaseExpired
+    factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
+    owner = uuid.uuid4().hex
+    with factory.begin() as session:
+        investigation = Investigation(owner_scope=owner, claim="synthetic", timezone="UTC", status="running")
+        session.add(investigation); session.flush(); investigation_id = investigation.id
+        session.add(Job(investigation_id=investigation_id, state="running", attempt=1, lease_token=owner, lease_expires_at=datetime.now(timezone.utc) - timedelta(seconds=1)))
+    try:
+        store = EvidenceStore(str(tmp_path / "storage"))
+        with pytest.raises(LeaseExpired):
+            ingest_web_source(factory, store, FetchedSource("https://example.test/" + owner, "text/plain", b"synthetic"), title="test", visibility="private", owner_scope=owner, lease=(investigation_id, owner))
+        assert not (store.root / "original").exists()
+    finally:
+        with factory.begin() as session:
+            session.execute(delete(Investigation).where(Investigation.id == investigation_id))

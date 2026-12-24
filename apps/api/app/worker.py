@@ -9,11 +9,12 @@ from .models import EvidenceArtifact, Investigation, Job, UploadedAsset
 
 
 class DefaultRunner:
-    def __init__(self, factory=None, provider=None, upload_directory=None, discovery=None):
+    def __init__(self, factory=None, provider=None, upload_directory=None, discovery=None, evidence_store=None):
         self.factory = factory
         self.provider = provider
         self.upload_directory = upload_directory
         self.discovery = discovery
+        self.evidence_store = evidence_store
 
     def run(self, investigation_id, lease_token=None):
         if self.factory and self.provider and self.upload_directory and lease_token:
@@ -55,7 +56,20 @@ class DefaultRunner:
             hits = retrieve_evidence(session, owner_scope=owner, identity=self.provider.identity, query_vector=vector, query_text=prepared.claim.normalized_claim)
             session.add(EvidenceArtifact(investigation_id=investigation_id, kind="stored_retrieval", payload={"candidates": [{"source_id": str(hit.source_id), "passage_id": str(hit.passage_id) if hit.passage_id else None, "image_id": str(hit.image_id) if hit.image_id else None, "score": hit.score} for hit in hits], "limitations": ["Similarity is not verification.", "Long-claim segment vectors are averaged."] if len(segments) > 1 else ["Similarity is not verification."]}))
         if self.discovery is not None:
-            self.discovery(prepared.claim.original_claim, owner, investigation_id, lease_token)
+            discovered = self.discovery(prepared.claim.original_claim, owner, investigation_id, lease_token)
+            if discovered and discovered.source_ids and self.evidence_store:
+                from .embeddings import embed_source
+                from .models import EvidenceSource
+                with self.factory() as session:
+                    identities = session.execute(select(EvidenceSource.source_identity).where(EvidenceSource.id.in_(discovered.source_ids), EvidenceSource.visibility == "private", EvidenceSource.owner_scope == owner)).scalars().all()
+                for identity in identities:
+                    embed_source(self.factory, self.provider, self.evidence_store, identity, "private", owner, lease=(investigation_id, lease_token))
+                with self.factory.begin() as session:
+                    job = session.execute(select(Job).where(Job.investigation_id == investigation_id).with_for_update()).scalar_one_or_none()
+                    if not job or job.state != "running" or job.lease_token != lease_token or not job.lease_expires_at or job.lease_expires_at <= datetime.now(timezone.utc):
+                        return
+                    refreshed = retrieve_evidence(session, owner_scope=owner, identity=self.provider.identity, query_vector=vector, query_text=prepared.claim.normalized_claim)
+                    session.add(EvidenceArtifact(investigation_id=investigation_id, kind="web_retrieval", payload={"candidates": [{"source_id": str(hit.source_id), "passage_id": str(hit.passage_id) if hit.passage_id else None, "image_id": str(hit.image_id) if hit.image_id else None, "score": hit.score} for hit in refreshed if hit.source_id in discovered.source_ids], "limitations": ["Web sources are untrusted; similarity is not verification."]}))
 
 
 def claim_job(session, lease_seconds: int = 60, max_attempts: int = 3):

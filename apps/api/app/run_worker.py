@@ -10,6 +10,7 @@ def main():
     if os.getenv("CONTEXT_DETECTIVE_STORED_RETRIEVAL_ENABLED", "false").lower() == "true":
         from .embeddings import ClipProvider
         discovery = None
+        store = None
         if os.getenv("CONTEXT_DETECTIVE_WEB_DISCOVERY_ENABLED", "false").lower() == "true":
             from .discovery_service import discover_and_ingest
             from .evidence_storage import EvidenceStore
@@ -18,7 +19,7 @@ def main():
             store = EvidenceStore(os.environ["CONTEXT_DETECTIVE_EVIDENCE_DIRECTORY"])
             def discovery(query, owner, investigation_id, token):
                 return discover_and_ingest(query, owner_scope=owner, search_provider=search, factory=factory, store=store, lease=(investigation_id, token))
-        runner = DefaultRunner(factory, ClipProvider(cache_folder=os.getenv("HF_HOME")), os.environ["CONTEXT_DETECTIVE_UPLOAD_DIRECTORY"], discovery)
+        runner = DefaultRunner(factory, ClipProvider(cache_folder=os.getenv("HF_HOME")), os.environ["CONTEXT_DETECTIVE_UPLOAD_DIRECTORY"], discovery, store)
     while True:
         with factory() as session:
             claimed = claim_job(session)

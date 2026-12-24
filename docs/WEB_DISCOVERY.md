@@ -13,8 +13,10 @@ $env:CONTEXT_DETECTIVE_EVIDENCE_DIRECTORY = "<shared private evidence directory>
 Configure `DATABASE_URL`, `CONTEXT_DETECTIVE_UPLOAD_DIRECTORY`, and the local
 CLIP model cache as for stored retrieval. At most five leads are fetched, and
 accepted web sources are stored privately for the investigation owner. Sources
-are untrusted and do not establish a verdict. New sources are not yet embedded
-or ranked in the current investigation's stored-retrieval artifact.
+are untrusted and do not establish a verdict. New sources are embedded locally
+and matching results are recorded in a separate internal `web_retrieval`
+artifact after a lease check. Candidate limits can exclude a discovered source;
+the previous stored-retrieval artifact remains unchanged.
 
 The SerpApi Lens adapter is separate and accepts an already-public image URL;
 it never publishes uploaded images. Calling it sends that URL to SerpApi.

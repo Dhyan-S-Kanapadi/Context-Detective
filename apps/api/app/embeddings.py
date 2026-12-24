@@ -8,7 +8,7 @@ from typing import Protocol
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
-from .models import EmbeddingCache, EvidenceEmbedding, EvidenceImage, EvidencePassage, EvidenceSource
+from .models import EmbeddingCache, EvidenceEmbedding, EvidenceImage, EvidencePassage, EvidenceSource, Job
 
 MODEL = "sentence-transformers/clip-ViT-B-32"
 REVISION = "afe976e3f4ea04b633edb0089a7e5088ddbe9212"
@@ -118,7 +118,16 @@ def _cached(session, provider, content_hash, modality):
     return session.execute(select(EmbeddingCache).where(EmbeddingCache.cache_key == provider.identity.cache_key(content_hash, modality))).scalar_one_or_none()
 
 
-def embed_source(factory, provider: EmbeddingProvider, store, source_identity: str, visibility: str, owner_scope: str | None):
+def _check_lease(session, lease):
+    if lease is None:
+        return
+    from datetime import datetime, timezone
+    job = session.execute(select(Job).where(Job.investigation_id == lease[0]).with_for_update()).scalar_one_or_none()
+    if not job or job.state != "running" or job.lease_token != lease[1] or not job.lease_expires_at or job.lease_expires_at <= datetime.now(timezone.utc):
+        raise ValueError("worker lease expired")
+
+
+def embed_source(factory, provider: EmbeddingProvider, store, source_identity: str, visibility: str, owner_scope: str | None, lease=None):
     """Embed one scoped source; inference occurs before short write transactions."""
     with factory() as session:
         source = session.execute(select(EvidenceSource).where(EvidenceSource.source_identity == source_identity, EvidenceSource.visibility == visibility, EvidenceSource.owner_scope == owner_scope)).scalar_one_or_none()
@@ -134,6 +143,7 @@ def embed_source(factory, provider: EmbeddingProvider, store, source_identity: s
                 cached = _cached(session, provider, content_hash, "text")
             vector = cached.vector if cached is not None else provider.embed_texts([text])[0]
             with factory.begin() as session:
+                _check_lease(session, lease)
                 cache_or_link(session, provider, content_hash, "text", vector, passage_id=passage.id, segment_index=index)
             reused += cached is not None; created += cached is None
     for image in images:
@@ -147,6 +157,7 @@ def embed_source(factory, provider: EmbeddingProvider, store, source_identity: s
             with Image.open(io.BytesIO(store.read(image.storage_key))) as opened:
                 vector = provider.embed_images([opened])[0]
         with factory.begin() as session:
+            _check_lease(session, lease)
             cache_or_link(session, provider, image.content_hash, "image", vector, image_id=image.id)
         reused += cached is not None; created += cached is None
     return {"created": created, "reused": reused, "failed": failed, "model": provider.identity.__dict__}

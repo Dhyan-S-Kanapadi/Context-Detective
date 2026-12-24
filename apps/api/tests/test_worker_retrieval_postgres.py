@@ -99,3 +99,43 @@ def test_worker_embeds_and_records_discovered_private_source(tmp_path):
             session.execute(delete(Investigation).where(Investigation.id == investigation_id))
             session.execute(delete(EvidenceSource).where(EvidenceSource.id == source_id))
             session.execute(delete(EmbeddingCache).where(EmbeddingCache.revision == token))
+
+
+def test_worker_discovers_ingests_and_retrieves_synthetic_source(tmp_path):
+    from app.discovery_service import discover_and_ingest
+    from app.evidence_storage import EvidenceStore
+    from app.safe_fetch import FetchedSource
+    from app.web_discovery import DiscoveryLead
+    factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
+    token = uuid.uuid4().hex
+    class Provider:
+        identity = EmbeddingIdentity("web-end-to-end", token, 512, "v1")
+        def segment_text(self, text): return [text]
+        def embed_texts(self, texts): return [[1.0] + [0.0] * 511 for _ in texts]
+    class Search:
+        def search(self, query, *, limit): return [DiscoveryLead("https://example.test/" + token, "Synthetic web source", "ignored snippet")]
+    provider = Provider()
+    store = EvidenceStore(str(tmp_path / "evidence"))
+    image = tmp_path / "image.png"; Image.new("RGB", (4, 4), "blue").save(image)
+    digest = hashlib.sha256(image.read_bytes()).hexdigest()
+    with factory.begin() as session:
+        investigation = Investigation(owner_scope=token, claim="synthetic web evidence", timezone="UTC", status="running")
+        session.add(investigation); session.flush(); investigation_id = investigation.id
+        session.add(Job(investigation_id=investigation_id, state="running", lease_token=token, lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=2), attempt=1))
+        session.add(UploadedAsset(investigation_id=investigation_id, storage_key="image.png", sha256=digest, media_type="image/png", byte_size=image.stat().st_size))
+    def discovery(query, owner, investigation_id, lease_token):
+        return discover_and_ingest(query, owner_scope=owner, search_provider=Search(), factory=factory, store=store, lease=(investigation_id, lease_token), fetch=lambda url: FetchedSource(url, "text/html", b"<p>synthetic web evidence</p>"))
+    try:
+        report, error = DefaultRunner(factory, provider, str(tmp_path), discovery, store).run(investigation_id, token)
+        assert report is None and error["code"] == "pipeline_not_implemented"
+        with factory() as session:
+            source = session.execute(select(EvidenceSource).where(EvidenceSource.owner_scope == token)).scalar_one()
+            assert source.visibility == "private"
+            assert store.read(source.provenance["article_storage_key"]) == b"<p>synthetic web evidence</p>"
+            artifact = session.execute(select(EvidenceArtifact).where(EvidenceArtifact.investigation_id == investigation_id, EvidenceArtifact.kind == "web_retrieval")).scalar_one()
+            assert any(candidate["source_id"] == str(source.id) for candidate in artifact.payload["candidates"])
+    finally:
+        with factory.begin() as session:
+            session.execute(delete(Investigation).where(Investigation.id == investigation_id))
+            session.execute(delete(EvidenceSource).where(EvidenceSource.owner_scope == token))
+            session.execute(delete(EmbeddingCache).where(EmbeddingCache.revision == token))

@@ -1,6 +1,7 @@
 """Embed imported evidence using a local, lazily loaded CLIP model."""
 import argparse
 import json
+import logging
 import os
 
 from sqlalchemy import select
@@ -8,7 +9,7 @@ from sqlalchemy import select
 from .db import session_factory
 from .embeddings import ClipProvider, EmbeddingCache, embed_source
 from .evidence_storage import EvidenceStore
-from .models import EvidenceSource
+from .models import EvidenceEmbedding, EvidenceImage, EvidencePassage, EvidenceSource
 
 
 def main(argv=None):
@@ -24,10 +25,16 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.visibility == "private" and not args.owner:
         parser.error("private scope requires --owner")
+    if args.limit < 1 or args.limit > 100:
+        parser.error("--limit must be between 1 and 100")
     factory = session_factory(args.database_url)
     if args.inspect:
         with factory() as session:
-            rows = session.execute(select(EmbeddingCache.model, EmbeddingCache.revision, EmbeddingCache.dimension, EmbeddingCache.modality).distinct()).all()
+            source_ids = select(EvidenceSource.id).where(EvidenceSource.visibility == args.visibility, EvidenceSource.owner_scope == args.owner)
+            passage_ids = select(EvidencePassage.id).where(EvidencePassage.source_id.in_(source_ids))
+            image_ids = select(EvidenceImage.id).where(EvidenceImage.source_id.in_(source_ids))
+            cache_ids = select(EvidenceEmbedding.cache_id).where((EvidenceEmbedding.passage_id.in_(passage_ids)) | (EvidenceEmbedding.image_id.in_(image_ids)))
+            rows = session.execute(select(EmbeddingCache.model, EmbeddingCache.revision, EmbeddingCache.dimension, EmbeddingCache.modality).where(EmbeddingCache.id.in_(cache_ids)).distinct()).all()
         print(json.dumps([dict(row._mapping) for row in rows])); return 0
     provider, store = ClipProvider(cache_folder=args.model_cache), EvidenceStore(args.storage_root, create=False)
     with factory() as session:
@@ -36,8 +43,12 @@ def main(argv=None):
         identities = list(session.execute(query.limit(args.limit)).scalars())
     summary = {"created": 0, "reused": 0, "failed": 0}
     for identity in identities:
-        result = embed_source(factory, provider, store, identity, args.visibility, args.owner)
-        for key in summary: summary[key] += result[key]
+        try:
+            result = embed_source(factory, provider, store, identity, args.visibility, args.owner)
+            for key in summary: summary[key] += result[key]
+        except Exception:
+            logging.exception("Embedding source failed")
+            summary["failed"] += 1
     print(json.dumps(summary)); return 1 if summary["failed"] else 0
 
 

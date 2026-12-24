@@ -15,10 +15,11 @@
 - Local manifest ingestion: versioned JSON validation, dry run, trusted public/private scope options, deterministic passage chunking, original-byte storage, scoped source idempotency, and per-record PostgreSQL transactions are implemented. The isolated Compose API suite passed 37 tests, including manifest create → unchanged → updated coverage. A real synthetic CLI smoke test also returned `created: 1`, then `unchanged: 1`, then `updated: 1`; a fresh PostgreSQL session verified one passage, one image, the changed caption, and the original article hash.
 - Embeddings: isolated PostgreSQL migration `0005_embeddings` applied; concurrent cache insertion, repeat reuse, and private-owner isolation tests passed. A real CPU CLIP smoke generated image and text vectors (512 dimensions), verified normalized vectors in a fresh PostgreSQL session, and repeated with two cache hits and inference disabled. The full API suite passed 44 tests on 2026-12-24.
 - Interrupted embedding resume: an injected failure on the second text segment left the first segment committed and no cache entry for the failed inference; a retry reused the first and created only the second. The focused PostgreSQL and embedding suite passed 8 tests on 2026-12-24.
+- Milestone 3C first slice: PostgreSQL retrieval combines lexical passage search with compatible CLIP text/image vectors using reciprocal-rank fusion. Public and matching-owner private visibility are filtered before ranking. The complete isolated PostgreSQL API suite passed 48 tests on 2026-12-24, including lexical fusion, model isolation, owner filtering and image metadata.
 
 ## Limitations and next step
 
-Retrieval, web search, verification, frontend, and AWS remain out of scope. Automatic reconciliation of retained files after uncertain commit outcomes and garbage collection of superseded originals remain pending.
+Retrieval is an internal service only: worker integration, retrieval quality evaluation and realistic retrieval smoke tests remain pending. Web search, verification, frontend, and AWS remain out of scope. Automatic reconciliation of retained files after uncertain commit outcomes and garbage collection of superseded originals remain pending.
 
 ## Frontend handoff
 

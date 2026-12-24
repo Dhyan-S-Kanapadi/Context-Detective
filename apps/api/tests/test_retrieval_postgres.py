@@ -1,0 +1,68 @@
+import os
+import uuid
+
+import pytest
+from sqlalchemy import create_engine, delete
+from sqlalchemy.orm import sessionmaker
+
+from app.embeddings import EmbeddingIdentity, cache_or_link
+from app.models import EmbeddingCache, EvidenceImage, EvidencePassage, EvidenceSource
+from app.retrieval import retrieve_evidence
+
+DATABASE_URL = os.getenv("POSTGRES_TEST_DATABASE_URL")
+pytestmark = pytest.mark.skipif(not DATABASE_URL, reason="PostgreSQL test URL required")
+
+
+def test_hybrid_retrieval_filters_private_evidence_and_model_space():
+    factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
+    token = uuid.uuid4().hex
+    identity = EmbeddingIdentity("retrieval-test", token, 512, "v1")
+    provider = type("Provider", (), {"identity": identity})()
+    source_ids = []
+    try:
+        with factory.begin() as session:
+            for scope, owner, phrase in [("public", None, "unique lexicalterm"), ("private", "alice", "alice confidential"), ("private", "bob", "bob confidential")]:
+                source = EvidenceSource(source_url="https://example.test/" + token, source_identity=uuid.uuid4().hex, title=phrase, content_hash="a" * 64, visibility=scope, owner_scope=owner)
+                session.add(source); session.flush(); source_ids.append(source.id)
+                passage = EvidencePassage(source_id=source.id, position=0, text=phrase, content_hash="b" * 64, chunking_version="test")
+                session.add(passage); session.flush()
+                cache_or_link(session, provider, uuid.uuid4().hex * 2, "text", [1.0] + [0.0] * 511, passage_id=passage.id, segment_index=0)
+        with factory() as session:
+            hits = retrieve_evidence(session, owner_scope="alice", identity=identity, query_vector=[1.0] + [0.0] * 511, query_text="lexicalterm")
+            assert {hit.title for hit in hits} == {"unique lexicalterm", "alice confidential"}
+            assert hits[0].title == "unique lexicalterm"
+            anonymous = retrieve_evidence(session, owner_scope=None, identity=identity, query_vector=[1.0] + [0.0] * 511)
+            assert [hit.title for hit in anonymous] == ["unique lexicalterm"]
+            other_model = retrieve_evidence(session, owner_scope=None, identity=EmbeddingIdentity("other", token, 512, "v1"), query_vector=[1.0] + [0.0] * 511)
+            assert other_model == []
+    finally:
+        with factory.begin() as session:
+            session.execute(delete(EvidenceSource).where(EvidenceSource.id.in_(source_ids)))
+            session.execute(delete(EmbeddingCache).where(EmbeddingCache.revision == token))
+
+
+def test_retrieval_rejects_invalid_query():
+    with pytest.raises(ValueError):
+        retrieve_evidence(None, owner_scope=None, identity=EmbeddingIdentity("x", "v", 512, "v"), query_vector=[0.0] * 512)
+
+
+def test_image_vector_retrieval_preserves_caption():
+    factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
+    token = uuid.uuid4().hex
+    identity = EmbeddingIdentity("image-test", token, 512, "v1")
+    provider = type("Provider", (), {"identity": identity})()
+    try:
+        with factory.begin() as session:
+            source = EvidenceSource(source_url="https://example.test/" + token, source_identity=token, title="synthetic image", content_hash="a" * 64, visibility="public")
+            session.add(source); session.flush(); source_id = source.id
+            image = EvidenceImage(source_id=source_id, storage_key="original/test", content_hash="b" * 64, mime_type="image/png", width=2, height=2, caption="synthetic caption")
+            session.add(image); session.flush(); image_id = image.id
+            cache_or_link(session, provider, uuid.uuid4().hex * 2, "image", [1.0] + [0.0] * 511, image_id=image_id)
+        with factory() as session:
+            hits = retrieve_evidence(session, owner_scope=None, identity=identity, query_vector=[1.0] + [0.0] * 511)
+            assert len(hits) == 1
+            assert hits[0].image_id == image_id and hits[0].caption == "synthetic caption"
+    finally:
+        with factory.begin() as session:
+            session.execute(delete(EvidenceSource).where(EvidenceSource.source_identity == token))
+            session.execute(delete(EmbeddingCache).where(EmbeddingCache.revision == token))

@@ -12,7 +12,16 @@ compatible text and image embeddings. Each stream contributes reciprocal rank
 `1 / (60 + rank)`. Matching requires exact model, revision, preprocessing
 version, and dimension. Segment hits are deduplicated by evidence record.
 
-This is an internal service, not a verification verdict. The worker is not yet
-wired to it; there is no quality benchmark or approximate index. Candidate
+This is an internal service, not a verification verdict. Set
+`CONTEXT_DETECTIVE_STORED_RETRIEVAL_ENABLED=true` for the worker only after
+installing the embeddings extra and configuring its upload directory and model
+cache. The opt-in worker saves candidate IDs internally and still reports
+`pipeline_not_implemented`. For a long claim it currently embeds only the first
+CLIP segment and records that limitation. No model is loaded by default.
+
+The PostgreSQL synthetic sanity evaluation contains three manually constructed
+orthogonal-vector queries and achieved recall@1 of 3/3. It is not a real-world
+quality benchmark. End-to-end real-model worker evaluation remains pending.
+There is no approximate index. Candidate
 limits are bounded, so a source with many segments can reduce result diversity.
 Similarity does not establish factual support.

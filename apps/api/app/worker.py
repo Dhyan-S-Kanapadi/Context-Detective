@@ -1,15 +1,48 @@
 """Durable PostgreSQL job worker; runners never fabricate verification output."""
 import secrets
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select, update
 
-from .models import Investigation, Job
+from .models import EvidenceArtifact, Investigation, Job, UploadedAsset
 
 
 class DefaultRunner:
-    def run(self, investigation_id):
+    def __init__(self, factory=None, provider=None, upload_directory=None):
+        self.factory = factory
+        self.provider = provider
+        self.upload_directory = upload_directory
+
+    def run(self, investigation_id, lease_token=None):
+        if self.factory and self.provider and self.upload_directory and lease_token:
+            self._prepare_and_retrieve(investigation_id, lease_token)
         return None, {"code": "pipeline_not_implemented", "message": "Processing is not available yet."}
+
+    def _prepare_and_retrieve(self, investigation_id, lease_token):
+        from .preparation import prepare_claim
+        from .retrieval import retrieve_evidence
+
+        with self.factory() as session:
+            job = session.get(Job, investigation_id)
+            investigation = session.get(Investigation, investigation_id)
+            asset = session.execute(select(UploadedAsset).where(UploadedAsset.investigation_id == investigation_id)).scalar_one_or_none()
+            if not job or job.state != "running" or job.lease_token != lease_token or not job.lease_expires_at or job.lease_expires_at <= datetime.now(timezone.utc) or not investigation or not asset:
+                return
+            root = Path(self.upload_directory).resolve()
+            image_path = (root / asset.storage_key).resolve()
+            if root not in image_path.parents or not image_path.is_file():
+                raise ValueError("uploaded image storage reference is invalid")
+            owner, claim, timezone_name, created_at, sha = investigation.owner_scope, investigation.claim, investigation.timezone, investigation.created_at, asset.sha256
+        prepared = prepare_claim(claim, str(image_path), sha, created_at, timezone_name)
+        segments = self.provider.segment_text(prepared.claim.normalized_claim)
+        vector = self.provider.embed_texts([segments[0]])[0]
+        with self.factory.begin() as session:
+            job = session.execute(select(Job).where(Job.investigation_id == investigation_id).with_for_update()).scalar_one_or_none()
+            if not job or job.state != "running" or job.lease_token != lease_token or not job.lease_expires_at or job.lease_expires_at <= datetime.now(timezone.utc):
+                return
+            hits = retrieve_evidence(session, owner_scope=owner, identity=self.provider.identity, query_vector=vector, query_text=prepared.claim.normalized_claim)
+            session.add(EvidenceArtifact(investigation_id=investigation_id, kind="stored_retrieval", payload={"candidates": [{"source_id": str(hit.source_id), "passage_id": str(hit.passage_id) if hit.passage_id else None, "image_id": str(hit.image_id) if hit.image_id else None, "score": hit.score} for hit in hits], "limitations": ["Similarity is not verification.", "Only the first claim segment was embedded."] if len(segments) > 1 else ["Similarity is not verification."]}))
 
 
 def claim_job(session, lease_seconds: int = 60, max_attempts: int = 3):

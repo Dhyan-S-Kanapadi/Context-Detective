@@ -16,10 +16,11 @@
 - Embeddings: isolated PostgreSQL migration `0005_embeddings` applied; concurrent cache insertion, repeat reuse, and private-owner isolation tests passed. A real CPU CLIP smoke generated image and text vectors (512 dimensions), verified normalized vectors in a fresh PostgreSQL session, and repeated with two cache hits and inference disabled. The full API suite passed 44 tests on 2026-12-24.
 - Interrupted embedding resume: an injected failure on the second text segment left the first segment committed and no cache entry for the failed inference; a retry reused the first and created only the second. The focused PostgreSQL and embedding suite passed 8 tests on 2026-12-24.
 - Milestone 3C first slice: PostgreSQL retrieval combines lexical passage search with compatible CLIP text/image vectors using reciprocal-rank fusion. Public and matching-owner private visibility are filtered before ranking. The complete isolated PostgreSQL API suite passed 48 tests on 2026-12-24, including lexical fusion, model isolation, owner filtering and image metadata.
+- Stored retrieval continuation: opt-in durable worker preparation/retrieval persists internal candidate references only while its lease is valid and still returns `pipeline_not_implemented`. A three-query synthetic retrieval sanity evaluation achieved 3/3 recall@1; this is not a real-world benchmark. The isolated PostgreSQL API suite passed 50 tests on 2026-12-24.
 
 ## Limitations and next step
 
-Retrieval is an internal service only: worker integration, retrieval quality evaluation and realistic retrieval smoke tests remain pending. Web search, verification, frontend, and AWS remain out of scope. Automatic reconciliation of retained files after uncertain commit outcomes and garbage collection of superseded originals remain pending.
+Stored retrieval requires explicit worker opt-in, installed embedding dependencies, model weights and shared upload storage. Realistic retrieval quality evaluation and end-to-end real-model worker verification remain pending. Web search, verification, frontend, and AWS remain out of scope. Automatic reconciliation of retained files after uncertain commit outcomes and garbage collection of superseded originals remain pending.
 
 ## Frontend handoff
 

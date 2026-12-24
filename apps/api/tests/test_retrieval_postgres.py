@@ -66,3 +66,33 @@ def test_image_vector_retrieval_preserves_caption():
         with factory.begin() as session:
             session.execute(delete(EvidenceSource).where(EvidenceSource.source_identity == token))
             session.execute(delete(EmbeddingCache).where(EmbeddingCache.revision == token))
+
+
+def test_synthetic_retrieval_recall_at_one():
+    """Tiny deterministic sanity evaluation, not a real-world benchmark."""
+    factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
+    token = uuid.uuid4().hex
+    identity = EmbeddingIdentity("synthetic-eval", token, 512, "v1")
+    provider = type("Provider", (), {"identity": identity})()
+    source_ids = []
+    cases = [("red kite", 0), ("blue umbrella", 1), ("green bicycle", 2)]
+    try:
+        with factory.begin() as session:
+            for label, axis in cases:
+                source = EvidenceSource(source_url=f"https://example.test/{token}/{axis}", source_identity=uuid.uuid4().hex, title=label, content_hash="a" * 64, visibility="public")
+                session.add(source); session.flush(); source_ids.append(source.id)
+                passage = EvidencePassage(source_id=source.id, position=0, text=f"Synthetic evidence about a {label}.", content_hash="b" * 64, chunking_version="test")
+                session.add(passage); session.flush()
+                vector = [0.0] * 512; vector[axis] = 1.0
+                cache_or_link(session, provider, uuid.uuid4().hex * 2, "text", vector, passage_id=passage.id, segment_index=0)
+        matched = 0
+        with factory() as session:
+            for index, (query, axis) in enumerate(cases):
+                vector = [0.0] * 512; vector[axis] = 1.0
+                hits = retrieve_evidence(session, owner_scope=None, identity=identity, query_vector=vector, query_text=query, limit=1)
+                matched += bool(hits and hits[0].source_id == source_ids[index])
+        assert matched == len(cases), f"synthetic recall@1: {matched}/{len(cases)}"
+    finally:
+        with factory.begin() as session:
+            session.execute(delete(EvidenceSource).where(EvidenceSource.id.in_(source_ids)))
+            session.execute(delete(EmbeddingCache).where(EmbeddingCache.revision == token))

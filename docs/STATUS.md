@@ -23,6 +23,7 @@
 - Safe-fetch boundary: HTTPS-only public-address DNS validation with pinned IP and TLS hostname verification; redirects, compression, non-text responses and responses over 2 MB are rejected. The offline discovery/fetch suite passed 12 tests. Live fetching and worker integration remain unverified.
 - Source extraction: UTF-8 HTML/plain-text extraction preserves the fetched-byte SHA-256, excludes script/style and other non-content blocks, and rejects empty, unsupported, or oversized text. The offline discovery/fetch/extraction suite passed 18 tests. The simple HTML extractor is not a main-article detector and may include navigation or omit non-UTF-8 sources.
 - Web-source persistence: extracted text and original bytes can be stored with a URL-derived scoped source identity, versioned fingerprint and serialized same-source imports. PostgreSQL tests verified created/unchanged/updated behavior, original-byte readback and rollback cleanup. The focused storage/fetch/extraction/ingestion suite passed 24 tests; no live web source was fetched.
+- Explicit discovery service: bounded text-search leads are passed through safe fetch, extraction and owner-private persistence. An uncertain commit stops the batch. The offline discovery and PostgreSQL ingestion suite passed 24 tests, including an injected-provider-to-database test. No live external search was made.
 
 ## Limitations and next step
 

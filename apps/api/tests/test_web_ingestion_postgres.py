@@ -65,3 +65,23 @@ def test_database_failure_removes_only_new_original(tmp_path, monkeypatch):
     assert [p for p in (store.root / "original").rglob("*") if p.is_file()] == [store.root / existing_key]
     with factory() as session:
         assert session.execute(select(EvidenceSource).where(EvidenceSource.owner_scope == owner)).scalar_one_or_none() is None
+
+
+def test_discovery_service_persists_private_source(tmp_path):
+    from app.discovery_service import discover_and_ingest
+    from app.web_discovery import DiscoveryLead
+    factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
+    owner = uuid.uuid4().hex
+    url = f"https://example.test/{owner}"
+    class Provider:
+        def search(self, query, *, limit): return [DiscoveryLead(url, "Synthetic", "untrusted snippet")]
+    try:
+        result = discover_and_ingest("synthetic query", owner_scope=owner, search_provider=Provider(), factory=factory, store=EvidenceStore(str(tmp_path / "storage")), fetch=lambda address: FetchedSource(address, "text/plain", b"Synthetic evidence text."))
+        assert len(result.source_ids) == 1 and result.rejected == 0
+        with factory() as session:
+            source = session.get(EvidenceSource, result.source_ids[0])
+            assert source.visibility == "private" and source.owner_scope == owner
+            assert session.execute(select(EvidencePassage).where(EvidencePassage.source_id == source.id)).scalar_one().text == "Synthetic evidence text."
+    finally:
+        with factory.begin() as session:
+            session.execute(delete(EvidenceSource).where(EvidenceSource.owner_scope == owner))

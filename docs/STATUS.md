@@ -19,10 +19,11 @@
 - Stored retrieval continuation: opt-in durable worker preparation/retrieval persists internal candidate references only while its lease is valid and still returns `pipeline_not_implemented`. A three-query synthetic retrieval sanity evaluation achieved 3/3 recall@1; this is not a real-world benchmark. The isolated PostgreSQL API suite passed 50 tests on 2026-12-24.
 - Real-model worker smoke on 2026-12-24: pinned CLIP generated synthetic text and image embeddings, the worker found the source with two candidates, and the investigation finished with no verdict and `pipeline_not_implemented`. Long claims now embed every segment in bounded batches and average their normalized vectors. The isolated PostgreSQL API suite passed 50 tests after this change.
 - Retrieval overlap sanity test: on 2026-12-24, a controlled PostgreSQL case with related flood descriptions and conflicting dates returned the intended source at rank 1 of 3 and excluded another owner's private source. The focused retrieval suite passed 5 tests. This handcrafted case is not a real-world benchmark.
+- Milestone 4 initial slice: an opt-in Tavily text-search adapter returns bounded, untrusted discovery leads. Two offline tests passed; no live provider call or worker integration has been verified.
 
 ## Limitations and next step
 
-Stored retrieval requires explicit worker opt-in, installed embedding dependencies, model weights and shared upload storage. A realistic retrieval quality evaluation remains pending; the synthetic smoke is not a benchmark. Web search, verification, frontend, and AWS remain out of scope. Automatic reconciliation of retained files after uncertain commit outcomes and garbage collection of superseded originals remain pending.
+Stored retrieval requires explicit worker opt-in, installed embedding dependencies, model weights and shared upload storage. A realistic retrieval quality evaluation remains pending; the synthetic smoke is not a benchmark. Web discovery is not yet connected to the worker; safe source fetching, ingestion, image discovery and live-provider tests remain pending. Verification, frontend, and AWS remain out of scope. Automatic reconciliation of retained files after uncertain commit outcomes and garbage collection of superseded originals remain pending.
 
 ## Frontend handoff
 

@@ -16,12 +16,19 @@ This is an internal service, not a verification verdict. Set
 `CONTEXT_DETECTIVE_STORED_RETRIEVAL_ENABLED=true` for the worker only after
 installing the embeddings extra and configuring its upload directory and model
 cache. The opt-in worker saves candidate IDs internally and still reports
-`pipeline_not_implemented`. For a long claim it currently embeds only the first
-CLIP segment and records that limitation. No model is loaded by default.
+`pipeline_not_implemented`. For a long claim it embeds all CLIP segments in
+batches of up to 16 and averages their normalized vectors; averaging can obscure
+details, so the artifact records this limitation. No model is loaded by default.
 
 The PostgreSQL synthetic sanity evaluation contains three manually constructed
 orthogonal-vector queries and achieved recall@1 of 3/3. It is not a real-world
-quality benchmark. End-to-end real-model worker evaluation remains pending.
+quality benchmark. A real-CLIP synthetic worker smoke test embedded a text and
+image, persisted them in PostgreSQL, retrieved both candidates for a leased
+investigation, and ended with `pipeline_not_implemented` and no verdict. Run
+`python tests/retrieval_worker_clip_smoke.py` with `POSTGRES_TEST_DATABASE_URL`
+pointing at an isolated migrated test database and optionally
+`CLIP_TEST_MODEL_CACHE` pointing at the pinned model cache. It cleans up its
+source and investigation but retains potentially shared cache rows.
 There is no approximate index. Candidate
 limits are bounded, so a source with many segments can reduce result diversity.
 Similarity does not establish factual support.

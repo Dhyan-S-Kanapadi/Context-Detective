@@ -21,8 +21,11 @@ def test_worker_stores_scoped_retrieval_but_no_verdict(tmp_path):
     token = uuid.uuid4().hex
     class Provider:
         identity = EmbeddingIdentity("worker-test", token, 512, "v1")
-        def segment_text(self, text): return [text]
-        def embed_texts(self, texts): return [[1.0] + [0.0] * 511]
+        def __init__(self): self.seen = []
+        def segment_text(self, text): return ["synthetic", "blue image"]
+        def embed_texts(self, texts):
+            self.seen.extend(texts)
+            return [[1.0] + [0.0] * 511 for _ in texts]
     provider = Provider()
     image = tmp_path / "image.png"; Image.new("RGB", (4, 4), "blue").save(image)
     digest = hashlib.sha256(image.read_bytes()).hexdigest()
@@ -40,10 +43,12 @@ def test_worker_stores_scoped_retrieval_but_no_verdict(tmp_path):
         runner = DefaultRunner(factory, provider, str(tmp_path))
         report, error = runner.run(investigation_id, token)
         assert report is None and error["code"] == "pipeline_not_implemented"
+        assert provider.seen == ["synthetic", "blue image"]
         with factory() as session:
             artifacts = session.execute(select(EvidenceArtifact).where(EvidenceArtifact.investigation_id == investigation_id)).scalars().all()
             assert len(artifacts) == 1
             assert artifacts[0].payload["candidates"][0]["source_id"] == str(source_id)
+            assert "Long-claim segment vectors are averaged." in artifacts[0].payload["limitations"]
         runner.run(investigation_id, "stale-token")
         with factory.begin() as session:
             session.get(Job, investigation_id).lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)

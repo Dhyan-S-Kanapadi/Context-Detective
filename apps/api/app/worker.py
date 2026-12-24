@@ -20,6 +20,7 @@ class DefaultRunner:
         return None, {"code": "pipeline_not_implemented", "message": "Processing is not available yet."}
 
     def _prepare_and_retrieve(self, investigation_id, lease_token):
+        from .embeddings import validate_vector
         from .preparation import prepare_claim
         from .retrieval import retrieve_evidence
 
@@ -36,13 +37,22 @@ class DefaultRunner:
             owner, claim, timezone_name, created_at, sha = investigation.owner_scope, investigation.claim, investigation.timezone, investigation.created_at, asset.sha256
         prepared = prepare_claim(claim, str(image_path), sha, created_at, timezone_name)
         segments = self.provider.segment_text(prepared.claim.normalized_claim)
-        vector = self.provider.embed_texts([segments[0]])[0]
+        vectors = []
+        for start in range(0, len(segments), 16):
+            batch = segments[start:start + 16]
+            encoded = self.provider.embed_texts(batch)
+            if len(encoded) != len(batch):
+                raise ValueError("embedding provider returned an incomplete batch")
+            vectors.extend(validate_vector(row, self.provider.identity.dimension) for row in encoded)
+        if not vectors:
+            raise ValueError("claim contains no embedding segments")
+        vector = validate_vector([sum(row[index] for row in vectors) for index in range(self.provider.identity.dimension)], self.provider.identity.dimension)
         with self.factory.begin() as session:
             job = session.execute(select(Job).where(Job.investigation_id == investigation_id).with_for_update()).scalar_one_or_none()
             if not job or job.state != "running" or job.lease_token != lease_token or not job.lease_expires_at or job.lease_expires_at <= datetime.now(timezone.utc):
                 return
             hits = retrieve_evidence(session, owner_scope=owner, identity=self.provider.identity, query_vector=vector, query_text=prepared.claim.normalized_claim)
-            session.add(EvidenceArtifact(investigation_id=investigation_id, kind="stored_retrieval", payload={"candidates": [{"source_id": str(hit.source_id), "passage_id": str(hit.passage_id) if hit.passage_id else None, "image_id": str(hit.image_id) if hit.image_id else None, "score": hit.score} for hit in hits], "limitations": ["Similarity is not verification.", "Only the first claim segment was embedded."] if len(segments) > 1 else ["Similarity is not verification."]}))
+            session.add(EvidenceArtifact(investigation_id=investigation_id, kind="stored_retrieval", payload={"candidates": [{"source_id": str(hit.source_id), "passage_id": str(hit.passage_id) if hit.passage_id else None, "image_id": str(hit.image_id) if hit.image_id else None, "score": hit.score} for hit in hits], "limitations": ["Similarity is not verification.", "Long-claim segment vectors are averaged."] if len(segments) > 1 else ["Similarity is not verification."]}))
 
 
 def claim_job(session, lease_seconds: int = 60, max_attempts: int = 3):

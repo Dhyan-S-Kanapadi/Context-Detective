@@ -88,8 +88,8 @@ def claim_job(session, lease_seconds: int = 60, max_attempts: int = 3):
 
 
 def finish_job(session, investigation_id, token: str, report, error) -> bool:
-    job = session.get(Job, investigation_id)
-    if job is None or job.lease_token != token:
+    job = session.execute(select(Job).where(Job.investigation_id == investigation_id).with_for_update()).scalar_one_or_none()
+    if job is None or job.state != "running" or job.lease_token != token or not job.lease_expires_at or job.lease_expires_at <= datetime.now(timezone.utc):
         return False
     investigation = session.get(Investigation, investigation_id)
     job.state, job.lease_token, job.lease_expires_at = "finished", None, None

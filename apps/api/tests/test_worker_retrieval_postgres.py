@@ -10,7 +10,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.embeddings import EmbeddingIdentity, cache_or_link
 from app.models import EmbeddingCache, EvidenceArtifact, EvidencePassage, EvidenceSource, Investigation, Job, UploadedAsset
-from app.worker import DefaultRunner
+from app.worker import DefaultRunner, finish_job
 
 DATABASE_URL = os.getenv("POSTGRES_TEST_DATABASE_URL")
 pytestmark = pytest.mark.skipif(not DATABASE_URL, reason="PostgreSQL test URL required")
@@ -57,6 +57,7 @@ def test_worker_stores_scoped_retrieval_but_no_verdict(tmp_path):
         runner.run(investigation_id, token)
         with factory() as session:
             assert len(session.execute(select(EvidenceArtifact).where(EvidenceArtifact.investigation_id == investigation_id)).scalars().all()) == 1
+            assert finish_job(session, investigation_id, token, None, {"code": "pipeline_not_implemented"}) is False
         assert len(discovery_calls) == 1
     finally:
         with factory.begin() as session:

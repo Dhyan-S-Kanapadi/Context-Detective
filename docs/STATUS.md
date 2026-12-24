@@ -27,6 +27,7 @@
 - Image discovery: an explicit SerpApi Lens adapter accepts an already-public HTTPS image URL and returns bounded untrusted leads. An optional database lease guard prevents expired jobs from committing web sources. The focused offline/PostgreSQL suite passed 19 tests. No live provider calls were made because Tavily and SerpApi credentials were not configured.
 - Worker web discovery: when explicitly enabled alongside stored retrieval, the worker sends the original claim to Tavily and imports accepted sources privately under the investigation owner. PostgreSQL and injected-provider worker/discovery checks passed 10 tests. The worker still returns `pipeline_not_implemented`; live provider verification and automatic image search are not implemented.
 - Discovered-source retrieval: the opt-in worker embeds newly discovered private sources, then records matching web candidates after checking its lease. A synthetic PostgreSQL worker/embedding/discovery suite passed 13 tests; no live provider call was made.
+- Worker lease completion now locks the job and rejects an expired or non-running lease. The complete isolated PostgreSQL API suite passed 79 tests on 2026-12-24, including expired-lease coverage.
 
 ## Limitations and next step
 

@@ -15,7 +15,7 @@ class DiscoveryResult:
     unchanged: int
 
 
-def discover_and_ingest(query, *, owner_scope, search_provider, factory, store, limit=5, fetch=fetch_source, ingest=ingest_web_source):
+def discover_and_ingest(query, *, owner_scope, search_provider, factory, store, limit=5, fetch=fetch_source, ingest=ingest_web_source, lease=None):
     """Search once, then fetch up to limit leads; only private evidence is created.
 
     Caller must explicitly authorize disclosure of the query to the provider.
@@ -37,7 +37,10 @@ def discover_and_ingest(query, *, owner_scope, search_provider, factory, store, 
             fetched = fetch(lead.url)
             if fetched.url != lead.url:
                 raise FetchRejected("source URL changed")
-            source_id, action = ingest(factory, store, fetched, title=lead.title, visibility="private", owner_scope=owner_scope)
+            kwargs = {"title": lead.title, "visibility": "private", "owner_scope": owner_scope}
+            if lease is not None:
+                kwargs["lease"] = lease
+            source_id, action = ingest(factory, store, fetched, **kwargs)
             source_ids.append(source_id)
             unchanged += action == "unchanged"
         except UncertainCommitError:

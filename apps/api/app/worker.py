@@ -9,10 +9,11 @@ from .models import EvidenceArtifact, Investigation, Job, UploadedAsset
 
 
 class DefaultRunner:
-    def __init__(self, factory=None, provider=None, upload_directory=None):
+    def __init__(self, factory=None, provider=None, upload_directory=None, discovery=None):
         self.factory = factory
         self.provider = provider
         self.upload_directory = upload_directory
+        self.discovery = discovery
 
     def run(self, investigation_id, lease_token=None):
         if self.factory and self.provider and self.upload_directory and lease_token:
@@ -53,6 +54,8 @@ class DefaultRunner:
                 return
             hits = retrieve_evidence(session, owner_scope=owner, identity=self.provider.identity, query_vector=vector, query_text=prepared.claim.normalized_claim)
             session.add(EvidenceArtifact(investigation_id=investigation_id, kind="stored_retrieval", payload={"candidates": [{"source_id": str(hit.source_id), "passage_id": str(hit.passage_id) if hit.passage_id else None, "image_id": str(hit.image_id) if hit.image_id else None, "score": hit.score} for hit in hits], "limitations": ["Similarity is not verification.", "Long-claim segment vectors are averaged."] if len(segments) > 1 else ["Similarity is not verification."]}))
+        if self.discovery is not None:
+            self.discovery(prepared.claim.original_claim, owner, investigation_id, lease_token)
 
 
 def claim_job(session, lease_seconds: int = 60, max_attempts: int = 3):

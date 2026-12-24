@@ -40,10 +40,12 @@ def test_worker_stores_scoped_retrieval_but_no_verdict(tmp_path):
         session.add(passage); session.flush()
         cache_or_link(session, provider, digest, "text", [1.0] + [0.0] * 511, passage_id=passage.id, segment_index=0)
     try:
-        runner = DefaultRunner(factory, provider, str(tmp_path))
+        discovery_calls = []
+        runner = DefaultRunner(factory, provider, str(tmp_path), lambda *args: discovery_calls.append(args))
         report, error = runner.run(investigation_id, token)
         assert report is None and error["code"] == "pipeline_not_implemented"
         assert provider.seen == ["synthetic", "blue image"]
+        assert discovery_calls == [("synthetic blue image", token, investigation_id, token)]
         with factory() as session:
             artifacts = session.execute(select(EvidenceArtifact).where(EvidenceArtifact.investigation_id == investigation_id)).scalars().all()
             assert len(artifacts) == 1
@@ -55,6 +57,7 @@ def test_worker_stores_scoped_retrieval_but_no_verdict(tmp_path):
         runner.run(investigation_id, token)
         with factory() as session:
             assert len(session.execute(select(EvidenceArtifact).where(EvidenceArtifact.investigation_id == investigation_id)).scalars().all()) == 1
+        assert len(discovery_calls) == 1
     finally:
         with factory.begin() as session:
             session.execute(delete(Investigation).where(Investigation.id == investigation_id))

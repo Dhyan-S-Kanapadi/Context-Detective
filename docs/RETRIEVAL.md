@@ -29,6 +29,11 @@ investigation, and ended with `pipeline_not_implemented` and no verdict. Run
 pointing at an isolated migrated test database and optionally
 `CLIP_TEST_MODEL_CACHE` pointing at the pinned model cache. It cleans up its
 source and investigation but retains potentially shared cache rows.
+An additional PostgreSQL synthetic case uses overlapping flood descriptions,
+different event dates, and another owner's matching private evidence. On
+2026-12-24 the desired visible source ranked 1 of 3 returned results, with zero
+private-source leaks. These handcrafted vectors and labels test wiring and
+filtering only; they do not measure real-world retrieval quality.
 There is no approximate index. Candidate
 limits are bounded, so a source with many segments can reduce result diversity.
 Similarity does not establish factual support.

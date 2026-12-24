@@ -18,6 +18,7 @@
 - Milestone 3C first slice: PostgreSQL retrieval combines lexical passage search with compatible CLIP text/image vectors using reciprocal-rank fusion. Public and matching-owner private visibility are filtered before ranking. The complete isolated PostgreSQL API suite passed 48 tests on 2026-12-24, including lexical fusion, model isolation, owner filtering and image metadata.
 - Stored retrieval continuation: opt-in durable worker preparation/retrieval persists internal candidate references only while its lease is valid and still returns `pipeline_not_implemented`. A three-query synthetic retrieval sanity evaluation achieved 3/3 recall@1; this is not a real-world benchmark. The isolated PostgreSQL API suite passed 50 tests on 2026-12-24.
 - Real-model worker smoke on 2026-12-24: pinned CLIP generated synthetic text and image embeddings, the worker found the source with two candidates, and the investigation finished with no verdict and `pipeline_not_implemented`. Long claims now embed every segment in bounded batches and average their normalized vectors. The isolated PostgreSQL API suite passed 50 tests after this change.
+- Retrieval overlap sanity test: on 2026-12-24, a controlled PostgreSQL case with related flood descriptions and conflicting dates returned the intended source at rank 1 of 3 and excluded another owner's private source. The focused retrieval suite passed 5 tests. This handcrafted case is not a real-world benchmark.
 
 ## Limitations and next step
 

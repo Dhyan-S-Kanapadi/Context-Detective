@@ -96,3 +96,37 @@ def test_synthetic_retrieval_recall_at_one():
         with factory.begin() as session:
             session.execute(delete(EvidenceSource).where(EvidenceSource.id.in_(source_ids)))
             session.execute(delete(EmbeddingCache).where(EmbeddingCache.revision == token))
+
+
+def test_synthetic_overlapping_evidence_and_owner_boundaries():
+    """Controlled counterexamples: shared words, related events, private sources."""
+    factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
+    token = uuid.uuid4().hex
+    identity = EmbeddingIdentity("overlap-eval", token, 512, "v1")
+    provider = type("Provider", (), {"identity": identity})()
+    cases = [
+        ("harbor flood 2020", "A harbor flooded in 2020 after a storm.", "public", None, [1.0, 0.1]),
+        ("harbor flood 2023", "A harbor flooded in 2023 after a storm.", "public", None, [0.7, 0.7]),
+        ("inland flood 2020", "An inland village flooded in 2020 after rain.", "public", None, [0.5, 0.8]),
+        ("private harbor", "A harbor flooded in 2020 after a storm.", "private", "other-owner", [1.0, 0.0]),
+    ]
+    ids = []
+    try:
+        with factory.begin() as session:
+            for title, text, visibility, owner, values in cases:
+                source = EvidenceSource(source_url=f"https://example.test/{uuid.uuid4().hex}", source_identity=uuid.uuid4().hex, title=title, content_hash="a" * 64, visibility=visibility, owner_scope=owner)
+                session.add(source); session.flush(); ids.append(source.id)
+                passage = EvidencePassage(source_id=source.id, position=0, text=text, content_hash="b" * 64, chunking_version="eval")
+                session.add(passage); session.flush()
+                cache_or_link(session, provider, uuid.uuid4().hex * 2, "text", values + [0.0] * 510, passage_id=passage.id, segment_index=0)
+        with factory() as session:
+            hits = retrieve_evidence(session, owner_scope="requesting-owner", identity=identity, query_vector=[1.0, 0.0] + [0.0] * 510, query_text="harbor flooded 2020 storm", limit=3)
+            titles = [hit.title for hit in hits]
+            assert "private harbor" not in titles
+            assert "harbor flood 2020" in titles
+            assert len(titles) == len(set(titles))
+            print(f"synthetic overlap: target rank={titles.index('harbor flood 2020') + 1}; private leaks=0; returned={len(titles)}")
+    finally:
+        with factory.begin() as session:
+            session.execute(delete(EvidenceSource).where(EvidenceSource.id.in_(ids)))
+            session.execute(delete(EmbeddingCache).where(EmbeddingCache.revision == token))

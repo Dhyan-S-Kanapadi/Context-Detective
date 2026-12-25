@@ -56,7 +56,15 @@ class DefaultRunner:
             hits = retrieve_evidence(session, owner_scope=owner, identity=self.provider.identity, query_vector=vector, query_text=prepared.claim.normalized_claim)
             session.add(EvidenceArtifact(investigation_id=investigation_id, kind="stored_retrieval", payload={"candidates": [{"source_id": str(hit.source_id), "passage_id": str(hit.passage_id) if hit.passage_id else None, "image_id": str(hit.image_id) if hit.image_id else None, "score": hit.score} for hit in hits], "limitations": ["Similarity is not verification.", "Long-claim segment vectors are averaged."] if len(segments) > 1 else ["Similarity is not verification."]}))
         if self.discovery is not None:
-            discovered = self.discovery(prepared.claim.original_claim, owner, investigation_id, lease_token)
+            from .web_discovery import DiscoveryUnavailable
+            try:
+                discovered = self.discovery(prepared.claim.original_claim, owner, investigation_id, lease_token)
+            except DiscoveryUnavailable:
+                with self.factory.begin() as session:
+                    job = session.execute(select(Job).where(Job.investigation_id == investigation_id).with_for_update()).scalar_one_or_none()
+                    if job and job.state == "running" and job.lease_token == lease_token and job.lease_expires_at and job.lease_expires_at > datetime.now(timezone.utc):
+                        session.add(EvidenceArtifact(investigation_id=investigation_id, kind="web_discovery", payload={"status": "provider_unavailable"}))
+                return
             if discovered is not None:
                 with self.factory.begin() as session:
                     job = session.execute(select(Job).where(Job.investigation_id == investigation_id).with_for_update()).scalar_one_or_none()

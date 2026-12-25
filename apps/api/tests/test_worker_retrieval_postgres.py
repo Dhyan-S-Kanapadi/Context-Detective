@@ -108,6 +108,32 @@ def test_worker_embeds_and_records_discovered_private_source(tmp_path):
             session.execute(delete(EmbeddingCache).where(EmbeddingCache.revision == token))
 
 
+def test_worker_records_provider_unavailable_without_sensitive_details(tmp_path):
+    from app.web_discovery import DiscoveryUnavailable
+    factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
+    token = uuid.uuid4().hex
+    class Provider:
+        identity = EmbeddingIdentity("worker-test", token, 512, "v1")
+        def segment_text(self, text): return [text]
+        def embed_texts(self, texts): return [[1.0] + [0.0] * 511]
+    image = tmp_path / "image.png"; Image.new("RGB", (4, 4), "blue").save(image)
+    with factory.begin() as session:
+        investigation = Investigation(owner_scope=token, claim="private synthetic claim", timezone="UTC", status="running")
+        session.add(investigation); session.flush(); investigation_id = investigation.id
+        session.add(Job(investigation_id=investigation_id, state="running", lease_token=token, lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=2), attempt=1))
+        session.add(UploadedAsset(investigation_id=investigation_id, storage_key="image.png", sha256=hashlib.sha256(image.read_bytes()).hexdigest(), media_type="image/png", byte_size=image.stat().st_size))
+    def fail(*args): raise DiscoveryUnavailable("sensitive provider detail")
+    try:
+        report, error = DefaultRunner(factory, Provider(), str(tmp_path), fail).run(investigation_id, token)
+        assert report is None and error["code"] == "pipeline_not_implemented"
+        with factory() as session:
+            outcome = session.execute(select(EvidenceArtifact).where(EvidenceArtifact.investigation_id == investigation_id, EvidenceArtifact.kind == "web_discovery")).scalar_one()
+            assert outcome.payload == {"status": "provider_unavailable"}
+    finally:
+        with factory.begin() as session:
+            session.execute(delete(Investigation).where(Investigation.id == investigation_id))
+
+
 def test_worker_discovers_ingests_and_retrieves_synthetic_source(tmp_path):
     from app.discovery_service import discover_and_ingest
     from app.evidence_storage import EvidenceStore

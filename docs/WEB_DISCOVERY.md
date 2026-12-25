@@ -23,8 +23,8 @@ artifact after a lease check. Candidate limits can exclude a discovered source;
 the previous stored-retrieval artifact remains unchanged.
 The internal `web_discovery` artifact records accepted, rejected and unchanged
 counts, including zero accepted results. It does not include provider snippets,
-URLs, credentials or claim text. A provider failure is not recorded as a
-successful zero-result search.
+URLs, credentials or claim text. A provider failure is recorded as
+`provider_unavailable`, not as a successful zero-result search.
 
 The SerpApi Lens adapter is separate and accepts an already-public image URL;
 it never publishes uploaded images. Calling it sends that URL to SerpApi.

@@ -26,3 +26,17 @@ The SerpApi Lens adapter is separate and accepts an already-public image URL;
 it never publishes uploaded images. Calling it sends that URL to SerpApi.
 Configure the provider key locally, and do not log request URLs since SerpApi
 requires its key in the query string. No live provider call has been verified.
+
+## Controlled live checks
+
+With provider keys set in the local environment, from `apps/api` run:
+
+```powershell
+python -m app.discovery_smoke tavily --confirm-external-request
+python -m app.discovery_smoke serpapi --public-image-url <public-synthetic-image-url> --confirm-external-request
+```
+
+Each command makes at most one potentially billable provider request. Tavily
+receives a fixed synthetic query; SerpApi receives the supplied already-public
+image URL. The command prints only the provider and number of valid leads. A
+successful request with zero leads confirms connectivity, not search quality.

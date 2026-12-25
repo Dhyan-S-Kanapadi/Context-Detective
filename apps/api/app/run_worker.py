@@ -4,7 +4,25 @@ import time
 from .db import session_factory
 from .worker import DefaultRunner, claim_job, finish_job
 
+
+def validate_worker_configuration(env):
+    """Validate opt-in settings before loading models or processing jobs."""
+    stored = env.get("CONTEXT_DETECTIVE_STORED_RETRIEVAL_ENABLED", "false").lower() == "true"
+    web = env.get("CONTEXT_DETECTIVE_WEB_DISCOVERY_ENABLED", "false").lower() == "true"
+    if web and not stored:
+        raise ValueError("web discovery requires stored retrieval to be enabled")
+    required = ["DATABASE_URL"]
+    if stored:
+        required.append("CONTEXT_DETECTIVE_UPLOAD_DIRECTORY")
+    if web:
+        required.extend(["TAVILY_API_KEY", "CONTEXT_DETECTIVE_EVIDENCE_DIRECTORY"])
+    missing = [name for name in required if not env.get(name, "").strip()]
+    if missing:
+        raise ValueError("missing worker configuration: " + ", ".join(missing))
+
+
 def main():
+    validate_worker_configuration(os.environ)
     factory = session_factory(os.environ["DATABASE_URL"])
     runner = DefaultRunner()
     if os.getenv("CONTEXT_DETECTIVE_STORED_RETRIEVAL_ENABLED", "false").lower() == "true":

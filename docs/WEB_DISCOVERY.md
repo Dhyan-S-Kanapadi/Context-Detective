@@ -11,8 +11,12 @@ $env:CONTEXT_DETECTIVE_EVIDENCE_DIRECTORY = "<shared private evidence directory>
 ```
 
 Configure `DATABASE_URL`, `CONTEXT_DETECTIVE_UPLOAD_DIRECTORY`, and the local
-CLIP model cache as for stored retrieval. At most five leads are fetched, and
-accepted web sources are stored privately for the investigation owner. Sources
+CLIP model cache as for stored retrieval. The worker validates required settings
+before loading the model. Enabling web
+discovery without stored retrieval, a Tavily key, or an evidence directory
+causes startup to fail with the missing setting names, without printing values.
+At most five leads are fetched, and accepted sources are stored privately for the
+investigation owner. Sources
 are untrusted and do not establish a verdict. New sources are embedded locally
 and matching results are recorded in a separate internal `web_retrieval`
 artifact after a lease check. Candidate limits can exclude a discovered source;

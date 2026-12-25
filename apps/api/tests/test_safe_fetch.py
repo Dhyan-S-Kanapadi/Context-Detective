@@ -39,6 +39,12 @@ def test_fetch_rejects_unsafe_targets(url, addresses):
     with pytest.raises(FetchRejected): fetch_source(url, resolver=resolver(addresses))
 
 
+@pytest.mark.parametrize("address", ["::ffff:127.0.0.1", "::ffff:169.254.169.254", "::ffff:10.0.0.1", "ff02::1", "224.0.0.1"])
+def test_fetch_rejects_mapped_private_and_multicast_addresses(address):
+    with pytest.raises(FetchRejected):
+        fetch_source("https://example.test/", resolver=resolver([address]))
+
+
 @pytest.mark.parametrize("response", [Response(b"x" * (MAX_SOURCE_BYTES + 1)), Response(content_type="image/png"), Response(encoding="gzip")])
 def test_fetch_rejects_unsafe_responses(response):
     connection = Connection(response)

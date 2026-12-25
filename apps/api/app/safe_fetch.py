@@ -24,7 +24,12 @@ def public_addresses(hostname: str, resolver=socket.getaddrinfo) -> list[str]:
     try:
         records = resolver(hostname, 443, type=socket.SOCK_STREAM)
         addresses = list(dict.fromkeys(record[4][0] for record in records))
-        if not addresses or any(not ipaddress.ip_address(address).is_global for address in addresses):
+        def is_public(address):
+            ip = ipaddress.ip_address(address)
+            if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+                ip = ip.ipv4_mapped
+            return ip.is_global and not ip.is_multicast and not ip.is_unspecified
+        if not addresses or any(not is_public(address) for address in addresses):
             raise FetchRejected("source hostname must resolve only to public addresses")
         return addresses
     except (OSError, ValueError) as exc:

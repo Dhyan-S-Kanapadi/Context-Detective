@@ -21,6 +21,10 @@ are untrusted and do not establish a verdict. New sources are embedded locally
 and matching results are recorded in a separate internal `web_retrieval`
 artifact after a lease check. Candidate limits can exclude a discovered source;
 the previous stored-retrieval artifact remains unchanged.
+The internal `web_discovery` artifact records accepted, rejected and unchanged
+counts, including zero accepted results. It does not include provider snippets,
+URLs, credentials or claim text. A provider failure is not recorded as a
+successful zero-result search.
 
 The SerpApi Lens adapter is separate and accepts an already-public image URL;
 it never publishes uploaded images. Calling it sends that URL to SerpApi.

@@ -57,6 +57,12 @@ class DefaultRunner:
             session.add(EvidenceArtifact(investigation_id=investigation_id, kind="stored_retrieval", payload={"candidates": [{"source_id": str(hit.source_id), "passage_id": str(hit.passage_id) if hit.passage_id else None, "image_id": str(hit.image_id) if hit.image_id else None, "score": hit.score} for hit in hits], "limitations": ["Similarity is not verification.", "Long-claim segment vectors are averaged."] if len(segments) > 1 else ["Similarity is not verification."]}))
         if self.discovery is not None:
             discovered = self.discovery(prepared.claim.original_claim, owner, investigation_id, lease_token)
+            if discovered is not None:
+                with self.factory.begin() as session:
+                    job = session.execute(select(Job).where(Job.investigation_id == investigation_id).with_for_update()).scalar_one_or_none()
+                    if not job or job.state != "running" or job.lease_token != lease_token or not job.lease_expires_at or job.lease_expires_at <= datetime.now(timezone.utc):
+                        return
+                    session.add(EvidenceArtifact(investigation_id=investigation_id, kind="web_discovery", payload={"accepted": len(discovered.source_ids), "rejected": discovered.rejected, "unchanged": discovered.unchanged}))
             if discovered and discovered.source_ids and self.evidence_store:
                 from .embeddings import embed_source
                 from .models import EvidenceSource

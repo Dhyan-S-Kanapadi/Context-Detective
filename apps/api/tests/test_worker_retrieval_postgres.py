@@ -94,6 +94,13 @@ def test_worker_embeds_and_records_discovered_private_source(tmp_path):
         with factory() as session:
             artifact = session.execute(select(EvidenceArtifact).where(EvidenceArtifact.investigation_id == investigation_id, EvidenceArtifact.kind == "web_retrieval")).scalar_one()
             assert artifact.payload["candidates"][0]["source_id"] == str(source_id)
+            outcome = session.execute(select(EvidenceArtifact).where(EvidenceArtifact.investigation_id == investigation_id, EvidenceArtifact.kind == "web_discovery")).scalar_one()
+            assert outcome.payload == {"accepted": 1, "rejected": 0, "unchanged": 0}
+        empty_discovery = lambda *args: DiscoveryResult((), 2, 0)
+        DefaultRunner(factory, provider, str(tmp_path), empty_discovery, EvidenceStore(str(tmp_path / "evidence"))).run(investigation_id, token)
+        with factory() as session:
+            outcomes = session.execute(select(EvidenceArtifact).where(EvidenceArtifact.investigation_id == investigation_id, EvidenceArtifact.kind == "web_discovery")).scalars().all()
+            assert any(item.payload == {"accepted": 0, "rejected": 2, "unchanged": 0} for item in outcomes)
     finally:
         with factory.begin() as session:
             session.execute(delete(Investigation).where(Investigation.id == investigation_id))

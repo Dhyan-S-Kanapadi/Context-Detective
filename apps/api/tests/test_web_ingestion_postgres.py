@@ -105,3 +105,33 @@ def test_expired_lease_cannot_ingest(tmp_path):
     finally:
         with factory.begin() as session:
             session.execute(delete(Investigation).where(Investigation.id == investigation_id))
+
+
+def test_lease_expiring_after_staging_rolls_back_and_cleans_file(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    import app.web_ingestion as module
+    from app.models import Investigation, Job
+    factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
+    owner = uuid.uuid4().hex
+    now = datetime.now(timezone.utc)
+    class Clock:
+        calls = 0
+        @classmethod
+        def now(cls, tz):
+            cls.calls += 1
+            return now if cls.calls == 1 else now + timedelta(minutes=5)
+    with factory.begin() as session:
+        investigation = Investigation(owner_scope=owner, claim="synthetic", timezone="UTC", status="running")
+        session.add(investigation); session.flush(); investigation_id = investigation.id
+        session.add(Job(investigation_id=investigation_id, state="running", attempt=1, lease_token=owner, lease_expires_at=now + timedelta(minutes=1)))
+    try:
+        store = EvidenceStore(str(tmp_path / "storage"))
+        monkeypatch.setattr(module, "datetime", Clock)
+        with pytest.raises(module.LeaseExpired, match="before persistence"):
+            ingest_web_source(factory, store, FetchedSource("https://example.test/" + owner, "text/plain", b"synthetic"), title="test", visibility="private", owner_scope=owner, lease=(investigation_id, owner))
+        assert not [p for p in (store.root / "original").rglob("*") if p.is_file()]
+        with factory() as session:
+            assert session.execute(select(EvidenceSource).where(EvidenceSource.owner_scope == owner)).scalar_one_or_none() is None
+    finally:
+        with factory.begin() as session:
+            session.execute(delete(Investigation).where(Investigation.id == investigation_id))

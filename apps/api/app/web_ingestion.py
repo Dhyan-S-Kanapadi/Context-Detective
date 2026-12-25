@@ -26,6 +26,7 @@ def ingest_web_source(factory, store, fetched, *, title: str, visibility: str, o
     fingerprint = hashlib.sha256(json.dumps({"version": "web-source-v1", "url": fetched.url, "title": title, "body_sha256": extracted.original_sha256, "extraction": extracted.extraction_version, "chunking": CHUNKING_VERSION}, sort_keys=True).encode()).hexdigest()
     lock_key = json.dumps([visibility, owner_scope, identity], separators=(",", ":"))
     with factory() as session:
+        job = None
         if lease is not None:
             investigation_id, lease_token = lease
             job = session.execute(select(Job).where(Job.investigation_id == investigation_id).with_for_update()).scalar_one_or_none()
@@ -43,7 +44,14 @@ def ingest_web_source(factory, store, fetched, *, title: str, visibility: str, o
             provenance = {"origin": "web", "article_storage_key": key, "article_sha256": digest, "content_type": fetched.content_type, "extraction_version": extracted.extraction_version}
             item = SourceInput(fetched.url, title, fingerprint, visibility, owner_scope, identity, provenance=provenance)
             passages = [(index, value, hashlib.sha256(value.encode()).hexdigest(), CHUNKING_VERSION) for index, value in enumerate(chunk_article(extracted.text))]
-            source, action = commit_with_finalized_files(session, store, [key], lambda: create_source_with_records(session, item, passages))
+            def persist():
+                if job is not None and job.lease_expires_at <= datetime.now(timezone.utc):
+                    raise LeaseExpired("worker lease expired before persistence")
+                result = create_source_with_records(session, item, passages)
+                if job is not None and job.lease_expires_at <= datetime.now(timezone.utc):
+                    raise LeaseExpired("worker lease expired before commit")
+                return result
+            source, action = commit_with_finalized_files(session, store, [key], persist)
             return source.id, action
         except UncertainCommitError:
             raise

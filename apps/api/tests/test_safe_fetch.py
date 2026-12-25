@@ -15,7 +15,9 @@ class Response:
         self.body, self.content_type, self.encoding = body, content_type, encoding
     def getheader(self, name, default=""):
         return {"Content-Type": self.content_type, "Content-Encoding": self.encoding}.get(name, default)
-    def read(self, limit): return self.body[:limit]
+    def read1(self, limit):
+        chunk, self.body = self.body[:limit], self.body[limit:]
+        return chunk
 
 
 class Connection:
@@ -57,3 +59,13 @@ def test_redirect_is_not_followed():
     connection = Connection(response)
     with pytest.raises(FetchRejected, match="redirects"):
         fetch_source("https://example.test/", resolver=resolver(["93.184.216.34"]), connection_factory=lambda *_: connection)
+
+
+def test_slow_body_is_stopped_at_deadline(monkeypatch):
+    import app.safe_fetch as safe_fetch
+    times = iter([0.0, 0.1, 11.0])
+    monkeypatch.setattr(safe_fetch.time, "monotonic", lambda: next(times))
+    connection = Connection(Response(b"x" * 100_000))
+    with pytest.raises(FetchRejected, match="deadline"):
+        fetch_source("https://example.test/", resolver=resolver(["93.184.216.34"]), connection_factory=lambda *_: connection)
+    assert connection.closed

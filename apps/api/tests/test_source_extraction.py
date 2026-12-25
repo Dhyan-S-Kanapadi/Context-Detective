@@ -19,7 +19,7 @@ def test_utf8_plain_text_and_bom():
     assert result.text == "hello world\nsecond line"
 
 
-@pytest.mark.parametrize("kind,body", [("text/plain", b'\xff'), ("text/html", b'<script>only code</script>'), ("image/png", b'abc'), ("text/plain", b'x' * (MAX_TEXT_CHARS + 1))])
+@pytest.mark.parametrize("kind,body", [("text/plain", b'\xff'), ("text/html", b'<script>only code</script>'), ("image/png", b'abc'), ("text/plain", b'x' * (MAX_TEXT_CHARS + 1))], ids=["invalid-utf8", "script-only", "unsupported", "oversized"])
 def test_rejects_invalid_empty_unsupported_and_oversized_text(kind, body):
     with pytest.raises(ExtractionRejected):
         extract_source(FetchedSource("https://example.test", kind, body))

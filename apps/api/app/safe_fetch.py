@@ -3,6 +3,7 @@ import http.client
 import ipaddress
 import socket
 import ssl
+import time
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -81,9 +82,22 @@ def fetch_source(url: str, *, resolver=socket.getaddrinfo, connection_factory=_P
             content_type = response.getheader("Content-Type", "").split(";", 1)[0].strip().lower()
             if content_type not in {"text/html", "text/plain"}:
                 raise FetchRejected("source must return HTML or plain text")
-            body = response.read(MAX_SOURCE_BYTES + 1)
-            if len(body) > MAX_SOURCE_BYTES:
-                raise FetchRejected("source response exceeds size limit")
+            deadline = time.monotonic() + timeout
+            chunks, size = [], 0
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise FetchRejected("source body read deadline exceeded")
+                if getattr(connection, "sock", None) is not None:
+                    connection.sock.settimeout(remaining)
+                chunk = response.read1(min(65536, MAX_SOURCE_BYTES + 1 - size))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                size += len(chunk)
+                if size > MAX_SOURCE_BYTES:
+                    raise FetchRejected("source response exceeds size limit")
+            body = b"".join(chunks)
             return FetchedSource(url=url, content_type=content_type, body=body)
         finally:
             connection.close()

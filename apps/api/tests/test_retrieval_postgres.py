@@ -99,6 +99,42 @@ def test_image_query_changes_fused_ranking():
             session.execute(delete(EmbeddingCache).where(EmbeddingCache.revision == token))
 
 
+def test_retrieval_evaluation_cli_uses_postgres(tmp_path, monkeypatch, capsys):
+    import json
+    from app import retrieval_eval
+    factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
+    token = uuid.uuid4().hex
+    owner = "owner-" + token
+    class Provider:
+        identity = EmbeddingIdentity("eval-cli-test", token, 512, "v1")
+        def __init__(self, cache_folder): pass
+        def segment_text(self, query): return [query]
+        def embed_texts(self, texts): return [[1.0] + [0.0] * 511 for _ in texts]
+    provider = Provider(None)
+    with factory.begin() as session:
+        source = EvidenceSource(source_url="https://example.test/" + token, source_identity=token, title="synthetic evaluation", content_hash="a" * 64, visibility="private", owner_scope=owner)
+        session.add(source); session.flush(); source_id = source.id
+        passage = EvidencePassage(source_id=source.id, position=0, text="synthetic evaluation query", content_hash="b" * 64, chunking_version="eval")
+        session.add(passage); session.flush()
+        cache_or_link(session, provider, uuid.uuid4().hex * 2, "text", [1.0] + [0.0] * 511, passage_id=passage.id, segment_index=0)
+    dataset = tmp_path / "cases.json"
+    dataset.write_text(json.dumps([{"query": "synthetic evaluation query", "owner_scope": owner, "expected_source_ids": [str(source_id)]}]), encoding="utf-8")
+    monkeypatch.setenv("DATABASE_URL", DATABASE_URL)
+    monkeypatch.setenv("HF_HUB_OFFLINE", "0")
+    monkeypatch.setenv("TRANSFORMERS_OFFLINE", "0")
+    monkeypatch.setattr(retrieval_eval, "ClipProvider", Provider)
+    try:
+        assert retrieval_eval.main(["--dataset", str(dataset), "--model-cache", "unused"]) == 0
+        output = capsys.readouterr()
+        result = json.loads(output.out)
+        assert result["cases"] == 1 and result["macro_recall_at_k"] == 1.0 and result["mrr_at_k"] == 1.0
+        assert owner not in output.out and str(source_id) not in output.out
+    finally:
+        with factory.begin() as session:
+            session.execute(delete(EvidenceSource).where(EvidenceSource.id == source_id))
+            session.execute(delete(EmbeddingCache).where(EmbeddingCache.revision == token))
+
+
 def test_synthetic_retrieval_recall_at_one():
     """Tiny deterministic sanity evaluation, not a real-world benchmark."""
     factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)

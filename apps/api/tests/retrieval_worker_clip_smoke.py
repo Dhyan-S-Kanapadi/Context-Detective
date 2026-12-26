@@ -33,7 +33,8 @@ def main():
             source = EvidenceSource(source_identity=token, source_url="https://example.test/" + token, title="Synthetic evidence", content_hash=digest, visibility="private", owner_scope=token)
             session.add(source); session.flush(); source_id = source.id
             session.add(EvidencePassage(source_id=source.id, position=0, text=text, content_hash=hashlib.sha256(text.encode()).hexdigest(), chunking_version="smoke"))
-            session.add(EvidenceImage(source_id=source.id, storage_key=image_key, content_hash=image_hash, mime_type="image/png", width=8, height=8))
+            evidence_image = EvidenceImage(source_id=source.id, storage_key=image_key, content_hash=image_hash, mime_type="image/png", width=8, height=8)
+            session.add(evidence_image); session.flush(); evidence_image_id = evidence_image.id
         investigation_id = None
         try:
             embedding_result = embed_source(factory, provider, store, token, "private", token)
@@ -42,15 +43,17 @@ def main():
                 session.add(investigation); session.flush(); investigation_id = investigation.id
                 session.add(Job(investigation_id=investigation_id, state="running", attempt=1, lease_token=token, lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=2)))
                 session.add(UploadedAsset(investigation_id=investigation_id, storage_key="upload.png", sha256=digest, media_type="image/png", byte_size=image.stat().st_size))
-            report, error = DefaultRunner(factory, provider, str(root)).run(investigation_id, token)
+            report, error = DefaultRunner(factory, provider, str(root), use_image_query=True).run(investigation_id, token)
             with factory() as session:
                 assert finish_job(session, investigation_id, token, report, error)
             with factory() as session:
                 artifact = session.execute(select(EvidenceArtifact).where(EvidenceArtifact.investigation_id == investigation_id)).scalar_one()
                 assert any(candidate["source_id"] == str(source_id) for candidate in artifact.payload["candidates"])
+                matching_images = [candidate for candidate in artifact.payload["candidates"] if candidate["image_id"] == str(evidence_image_id)]
+                assert len(matching_images) == 1 and matching_images[0]["score"] > 1 / 61
                 investigation = session.get(Investigation, investigation_id)
                 assert investigation.report is None and investigation.error["code"] == "pipeline_not_implemented"
-                print(f"real CLIP worker smoke: created={embedding_result['created']}; source found; candidates={len(artifact.payload['candidates'])}; status={investigation.status}; verdict=none")
+                print(f"real CLIP worker smoke: created={embedding_result['created']}; source and image-query match found; candidates={len(artifact.payload['candidates'])}; status={investigation.status}; verdict=none")
         finally:
             with factory.begin() as session:
                 if investigation_id is not None:

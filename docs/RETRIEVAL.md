@@ -36,6 +36,11 @@ orthogonal-vector queries and achieved recall@1 of 3/3. It is not a real-world
 quality benchmark. A real-CLIP synthetic worker smoke test embedded a text and
 image, persisted them in PostgreSQL, retrieved both candidates for a leased
 investigation, and ended with `pipeline_not_implemented` and no verdict. Run
+On 2026-12-26 the smoke was repeated with image-query retrieval enabled using
+the locally cached pinned CLIP model, offline, and isolated PostgreSQL. It
+created two evidence embeddings and retrieved the synthetic image candidate
+with contributions from both text and image query streams; no verdict was made.
+This demonstrates wiring, not retrieval quality. Run
 `python tests/retrieval_worker_clip_smoke.py` with `POSTGRES_TEST_DATABASE_URL`
 pointing at an isolated migrated test database and optionally
 `CLIP_TEST_MODEL_CACHE` pointing at the pinned model cache. It cleans up its

@@ -49,6 +49,19 @@ For explicitly authorized use, `discover_public_image_and_ingest` in
 passes returned page leads through the same safe fetch, private owner-scoped
 storage and optional lease checks as text discovery. This is a service-level
 integration; the worker does not automatically invoke image discovery.
+An operator can run the service from `apps/api` after setting `DATABASE_URL`
+and `SERPAPI_API_KEY` locally:
+
+```powershell
+python -m app.image_discovery_cli --public-image-url "<already-public-image-url>" --owner-scope "<trusted-owner>" --evidence-directory "<private-evidence-directory>" --limit 5 --confirm-external-request
+```
+
+This sends the supplied URL to SerpApi and fetches returned source pages; both
+the provider call and source requests require operator authorization and may
+incur costs. The owner scope is a trusted local identifier, not authentication.
+The command outputs counts, not URLs, content or credentials. Imports commit per
+source, so a later failure can leave earlier imports committed. An uncertain
+commit retains files for reconciliation; automatic reconciliation is pending.
 Before sending it, the adapter requires the hostname to resolve locally only
 to public addresses; private, link-local, loopback and multicast addresses are
 rejected. SerpApi resolves and fetches the URL independently, so this local

@@ -10,10 +10,35 @@ from sqlalchemy.orm import sessionmaker
 
 from app.embeddings import EmbeddingIdentity, cache_or_link
 from app.models import EmbeddingCache, EvidenceArtifact, EvidencePassage, EvidenceSource, Investigation, Job, UploadedAsset
-from app.worker import DefaultRunner, finish_job, renew_job_lease
+from app.worker import DefaultRunner, fail_exhausted_job, finish_job, renew_job_lease
 
 DATABASE_URL = os.getenv("POSTGRES_TEST_DATABASE_URL")
 pytestmark = pytest.mark.skipif(not DATABASE_URL, reason="PostgreSQL test URL required")
+
+
+@pytest.mark.parametrize("state,attempt,seconds,expected", [("running", 3, -1, True), ("queued", 3, None, True), ("running", 3, 60, False), ("running", 2, -1, False)])
+def test_exhausted_jobs_finish_only_after_lease_expires(state, attempt, seconds, expected):
+    factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
+    owner = uuid.uuid4().hex
+    expires = datetime.now(timezone.utc) + timedelta(seconds=seconds) if seconds is not None else None
+    with factory.begin() as session:
+        investigation = Investigation(owner_scope=owner, claim="synthetic", timezone="UTC", status=state)
+        session.add(investigation); session.flush(); investigation_id = investigation.id
+        session.add(Job(investigation_id=investigation_id, state=state, attempt=attempt, lease_token=owner if state == "running" else None, lease_expires_at=expires))
+    try:
+        with factory() as session:
+            assert fail_exhausted_job(session, investigation_id=investigation_id) is expected
+        with factory() as session:
+            job, investigation = session.get(Job, investigation_id), session.get(Investigation, investigation_id)
+            if expected:
+                assert job.state == "finished" and job.lease_token is None
+                assert investigation.status == "failed" and investigation.report is None
+                assert investigation.error["code"] == "worker_attempts_exhausted"
+            else:
+                assert job.state == state and investigation.status == state
+    finally:
+        with factory.begin() as session:
+            session.execute(delete(Investigation).where(Investigation.id == investigation_id))
 
 
 def test_lease_renewal_rejects_wrong_expired_and_finished_jobs():

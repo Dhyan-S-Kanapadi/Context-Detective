@@ -3,7 +3,7 @@ import secrets
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, select, update
+from sqlalchemy import and_, func, or_, select, update
 
 from .models import EvidenceArtifact, Investigation, Job, UploadedAsset
 
@@ -86,7 +86,26 @@ class DefaultRunner:
                     session.add(EvidenceArtifact(investigation_id=investigation_id, kind="web_retrieval", payload={"candidates": [{"source_id": str(hit.source_id), "passage_id": str(hit.passage_id) if hit.passage_id else None, "image_id": str(hit.image_id) if hit.image_id else None, "score": hit.score} for hit in refreshed if hit.source_id in discovered.source_ids], "limitations": ["Web sources are untrusted; similarity is not verification."]}))
 
 
+def fail_exhausted_job(session, max_attempts: int = 3, investigation_id=None) -> bool:
+    """Mark one exhausted, unleased job failed without touching active leases."""
+    now = datetime.now(timezone.utc)
+    query = select(Job).where(Job.attempt >= max_attempts, or_(Job.state == "queued", and_(Job.state == "running", or_(Job.lease_expires_at.is_(None), Job.lease_expires_at <= now))))
+    if investigation_id is not None:
+        query = query.where(Job.investigation_id == investigation_id)
+    job = session.execute(query.with_for_update(skip_locked=True).limit(1)).scalar_one_or_none()
+    if job is None:
+        return False
+    investigation = session.get(Investigation, job.investigation_id)
+    job.state, job.lease_token, job.lease_expires_at = "finished", None, None
+    job.last_error = "worker_attempts_exhausted"
+    investigation.status, investigation.stage, investigation.report = "failed", None, None
+    investigation.error = {"code": "worker_attempts_exhausted", "message": "Processing stopped after repeated worker interruptions."}
+    session.commit()
+    return True
+
+
 def claim_job(session, lease_seconds: int = 60, max_attempts: int = 3):
+    fail_exhausted_job(session, max_attempts)
     now = datetime.now(timezone.utc)
     job = session.execute(select(Job).where(Job.state == "queued", Job.attempt < max_attempts).with_for_update(skip_locked=True).limit(1)).scalar_one_or_none()
     if job is None:

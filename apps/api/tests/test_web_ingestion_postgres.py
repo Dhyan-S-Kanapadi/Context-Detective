@@ -1,6 +1,8 @@
 import hashlib
 import os
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 from sqlalchemy import create_engine, delete, select
@@ -168,3 +170,25 @@ def test_discovery_checks_owner_and_lease_before_network_calls(tmp_path):
     finally:
         with factory.begin() as session:
             session.execute(delete(Investigation).where(Investigation.id == investigation_id))
+
+
+def test_concurrent_web_ingestion_reuses_same_source_and_file(tmp_path):
+    factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
+    owner = uuid.uuid4().hex
+    source = FetchedSource(f"https://example.test/{owner}", "text/plain", b"synthetic concurrent source")
+    store = EvidenceStore(str(tmp_path / "storage"))
+    barrier = Barrier(2)
+    def import_one():
+        barrier.wait(timeout=10)
+        return ingest_web_source(factory, store, source, title="Synthetic", visibility="private", owner_scope=owner)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _: import_one(), range(2)))
+        assert sorted(action for _, action in results) == ["created", "unchanged"]
+        assert results[0][0] == results[1][0]
+        assert len([path for path in (store.root / "original").rglob("*") if path.is_file()]) == 1
+        with factory() as session:
+            assert len(session.execute(select(EvidenceSource).where(EvidenceSource.owner_scope == owner)).scalars().all()) == 1
+    finally:
+        with factory.begin() as session:
+            session.execute(delete(EvidenceSource).where(EvidenceSource.owner_scope == owner))

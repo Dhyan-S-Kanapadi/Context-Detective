@@ -32,8 +32,9 @@ and investigation owner still match. A request already in flight cannot be
 cancelled by a subsequent lease expiry.
 The discovery service uses a 45-second budget to decide whether to start another
 lead fetch (bounded to 120 seconds if called explicitly with a different budget).
-It cannot interrupt a request already in flight, and DNS and header processing do
-not yet have a proven end-to-end deadline.
+It cannot interrupt a request already in flight. Individual source fetches use a
+shared time budget checked between DNS, request, headers and body, but blocking
+DNS and slowly streamed headers do not have a proven end-to-end deadline.
 
 The internal `web_discovery` artifact records accepted, rejected and unchanged
 counts plus whether the lead-start budget was exhausted, including zero accepted results. It does not include provider snippets,
@@ -48,7 +49,9 @@ rejected. SerpApi resolves and fetches the URL independently, so this local
 check cannot control its later DNS resolution. Use only URLs intended for public
 disclosure, without private tokens or sensitive query parameters.
 Configure the provider key locally, and do not log request URLs since SerpApi
-requires its key in the query string. No live provider call has been verified.
+requires its key in the query string. The user reported a successful live
+SerpApi smoke request returning one valid lead for a public synthetic image;
+this does not verify match quality or worker integration.
 
 ## Controlled live checks
 

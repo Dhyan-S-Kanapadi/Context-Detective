@@ -71,6 +71,13 @@ def main():
                 metrics = json.loads(output.getvalue())
                 assert metrics["cases"] == 1 and metrics["macro_recall_at_k"] == 1.0 and metrics["mrr_at_k"] == 1.0
                 print("real CLIP synthetic evaluation smoke: cases=1; recall=1.0; mrr=1.0; not a quality benchmark")
+                case_file.write_text(json.dumps([{"query": text, "owner_scope": token, "expected_source_ids": [str(source_id)], "image_path": "upload.png"}]), encoding="utf-8")
+                multimodal_output = io.StringIO()
+                with contextlib.redirect_stdout(multimodal_output):
+                    assert retrieval_eval.main(["--dataset", str(case_file), "--model-cache", os.environ.get("CLIP_TEST_MODEL_CACHE", "."), "--image-root", str(root)]) == 0
+                multimodal = json.loads(multimodal_output.getvalue())
+                assert multimodal["query_mode"] == "multimodal" and multimodal["macro_recall_at_k"] == 1.0 and multimodal["mrr_at_k"] == 1.0
+                print("real CLIP synthetic multimodal evaluation smoke: cases=1; recall=1.0; mrr=1.0; not a quality benchmark")
             finally:
                 retrieval_eval.ClipProvider = original_provider
                 if original_database_url is None:

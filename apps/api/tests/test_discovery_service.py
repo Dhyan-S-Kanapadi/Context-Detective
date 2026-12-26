@@ -44,3 +44,16 @@ def test_uncertain_commit_stops_batch_and_requires_owner():
     with pytest.raises(UncertainCommitError):
         discover_and_ingest("query", owner_scope="owner", search_provider=provider, factory=None, store=None, fetch=fetch, ingest=uncertain)
     assert fetched == ["https://example.test/a"]
+
+
+def test_discovery_budget_stops_starting_more_fetches(monkeypatch):
+    import app.discovery_service as module
+    provider = Search([DiscoveryLead("https://example.test/a", "A", ""), DiscoveryLead("https://example.test/b", "B", "")])
+    times = iter([0, 1, 50])
+    monkeypatch.setattr(module.time, "monotonic", lambda: next(times))
+    fetched = []
+    def fetch(url):
+        fetched.append(url)
+        return FetchedSource(url, "text/plain", b"text")
+    result = discover_and_ingest("query", owner_scope="owner", search_provider=provider, factory=None, store=None, max_seconds=45, fetch=fetch, ingest=lambda *args, **kwargs: (uuid.uuid4(), "created"))
+    assert result.budget_exhausted and fetched == ["https://example.test/a"]

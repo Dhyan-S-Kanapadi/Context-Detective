@@ -1,6 +1,7 @@
 """Explicit, owner-scoped orchestration of web discovery and ingestion."""
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import time
 from uuid import UUID
 
 from sqlalchemy import select
@@ -17,6 +18,7 @@ class DiscoveryResult:
     source_ids: tuple[UUID, ...]
     rejected: int
     unchanged: int
+    budget_exhausted: bool = False
 
 
 def _require_current_lease(factory, lease, owner_scope):
@@ -28,7 +30,7 @@ def _require_current_lease(factory, lease, owner_scope):
             raise LeaseExpired("worker lease is no longer valid")
 
 
-def discover_and_ingest(query, *, owner_scope, search_provider, factory, store, limit=5, fetch=fetch_source, ingest=ingest_web_source, lease=None):
+def discover_and_ingest(query, *, owner_scope, search_provider, factory, store, limit=5, fetch=fetch_source, ingest=ingest_web_source, lease=None, max_seconds=45):
     """Search once, then fetch up to limit leads; only private evidence is created.
 
     Caller must explicitly authorize disclosure of the query to the provider.
@@ -40,10 +42,17 @@ def discover_and_ingest(query, *, owner_scope, search_provider, factory, store, 
         raise ValueError("query must contain 1 to 2000 characters")
     if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 5:
         raise ValueError("limit must be from 1 to 5")
+    if isinstance(max_seconds, bool) or not isinstance(max_seconds, (int, float)) or not 0 < max_seconds <= 120:
+        raise ValueError("discovery budget must be greater than zero and at most 120 seconds")
+    deadline = time.monotonic() + max_seconds
     _require_current_lease(factory, lease, owner_scope)
     leads = search_provider.search(query, limit=limit)
     source_ids, rejected, unchanged, seen = [], 0, 0, set()
+    budget_exhausted = False
     for lead in leads[:limit]:
+        if time.monotonic() >= deadline:
+            budget_exhausted = True
+            break
         if lead.url in seen:
             continue
         seen.add(lead.url)
@@ -62,4 +71,4 @@ def discover_and_ingest(query, *, owner_scope, search_provider, factory, store, 
             raise
         except (FetchRejected, ExtractionRejected, ValueError):
             rejected += 1
-    return DiscoveryResult(tuple(source_ids), rejected, unchanged)
+    return DiscoveryResult(tuple(source_ids), rejected, unchanged, budget_exhausted)

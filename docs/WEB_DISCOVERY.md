@@ -30,8 +30,13 @@ fails, later writes still require a valid lease and cannot complete an expired j
 Before a provider search and each source fetch, the worker checks that the lease
 and investigation owner still match. A request already in flight cannot be
 cancelled by a subsequent lease expiry.
+The discovery service uses a 45-second budget to decide whether to start another
+lead fetch (bounded to 120 seconds if called explicitly with a different budget).
+It cannot interrupt a request already in flight, and DNS and header processing do
+not yet have a proven end-to-end deadline.
+
 The internal `web_discovery` artifact records accepted, rejected and unchanged
-counts, including zero accepted results. It does not include provider snippets,
+counts plus whether the lead-start budget was exhausted, including zero accepted results. It does not include provider snippets,
 URLs, credentials or claim text. A provider failure is recorded as
 `provider_unavailable`, not as a successful zero-result search.
 

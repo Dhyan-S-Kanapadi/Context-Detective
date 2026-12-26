@@ -70,7 +70,7 @@ class DefaultRunner:
                     job = session.execute(select(Job).where(Job.investigation_id == investigation_id).with_for_update()).scalar_one_or_none()
                     if not job or job.state != "running" or job.lease_token != lease_token or not job.lease_expires_at or job.lease_expires_at <= datetime.now(timezone.utc):
                         return
-                    session.add(EvidenceArtifact(investigation_id=investigation_id, kind="web_discovery", payload={"accepted": len(discovered.source_ids), "rejected": discovered.rejected, "unchanged": discovered.unchanged}))
+                    session.add(EvidenceArtifact(investigation_id=investigation_id, kind="web_discovery", payload={"accepted": len(discovered.source_ids), "rejected": discovered.rejected, "unchanged": discovered.unchanged, "budget_exhausted": discovered.budget_exhausted}))
             if discovered and discovered.source_ids and self.evidence_store:
                 from .embeddings import embed_source
                 from .models import EvidenceSource

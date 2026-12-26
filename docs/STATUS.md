@@ -44,6 +44,7 @@
 - Exhausted queued jobs and expired running jobs now transition to a failed investigation instead of remaining indefinitely stuck. Active leases and jobs with attempts remaining are not finalized by this recovery path. The focused PostgreSQL worker/web-ingestion suite passed 18 tests on 2026-12-26.
 - Discovery checks the investigation owner and active lease before starting the provider search and before fetching each lead. A PostgreSQL test verified that a mismatched owner causes no provider call and that an expired lease after search prevents fetching. The focused discovery/ingestion/worker suite passed 14 tests on 2026-12-26. Checks cannot cancel a network request already in flight.
 - A synthetic injected-provider worker test covers discovery, original-byte storage, extraction, private PostgreSQL persistence, embedding and candidate retrieval. Ten related PostgreSQL tests passed on 2026-12-24; this does not constitute a live-provider test.
+- Latest full regression: isolated PostgreSQL API suite passed 108 tests with 3 dependency deprecation warnings on 2026-12-26. Live provider verification was not run.
 
 ## Limitations and next step
 

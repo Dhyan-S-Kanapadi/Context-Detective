@@ -135,3 +135,34 @@ def test_lease_expiring_after_staging_rolls_back_and_cleans_file(tmp_path, monke
     finally:
         with factory.begin() as session:
             session.execute(delete(Investigation).where(Investigation.id == investigation_id))
+
+
+def test_discovery_checks_owner_and_lease_before_network_calls(tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from app.discovery_service import discover_and_ingest
+    from app.models import Investigation, Job
+    from app.web_discovery import DiscoveryLead
+    from app.web_ingestion import LeaseExpired
+    factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
+    owner = uuid.uuid4().hex
+    calls = []
+    with factory.begin() as session:
+        investigation = Investigation(owner_scope=owner, claim="synthetic", timezone="UTC", status="running")
+        session.add(investigation); session.flush(); investigation_id = investigation.id
+        session.add(Job(investigation_id=investigation_id, state="running", attempt=1, lease_token=owner, lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=1)))
+    class Search:
+        def search(self, query, *, limit):
+            calls.append("search")
+            with factory.begin() as session:
+                session.get(Job, investigation_id).lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+            return [DiscoveryLead("https://example.test/a", "Synthetic", "")]
+    try:
+        with pytest.raises(LeaseExpired):
+            discover_and_ingest("synthetic", owner_scope="another-owner", search_provider=Search(), factory=factory, store=None, lease=(investigation_id, owner), fetch=lambda _: calls.append("fetch"))
+        assert calls == []
+        with pytest.raises(LeaseExpired):
+            discover_and_ingest("synthetic", owner_scope=owner, search_provider=Search(), factory=factory, store=None, lease=(investigation_id, owner), fetch=lambda _: calls.append("fetch"))
+        assert calls == ["search"]
+    finally:
+        with factory.begin() as session:
+            session.execute(delete(Investigation).where(Investigation.id == investigation_id))

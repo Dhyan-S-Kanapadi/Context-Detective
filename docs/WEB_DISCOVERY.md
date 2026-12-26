@@ -23,6 +23,9 @@ artifact after a lease check. Candidate limits can exclude a discovered source;
 the previous stored-retrieval artifact remains unchanged.
 The worker renews the job lease every 15 seconds while processing. If renewal
 fails, later writes still require a valid lease and cannot complete an expired job.
+Before a provider search and each source fetch, the worker checks that the lease
+and investigation owner still match. A request already in flight cannot be
+cancelled by a subsequent lease expiry.
 The internal `web_discovery` artifact records accepted, rejected and unchanged
 counts, including zero accepted results. It does not include provider snippets,
 URLs, credentials or claim text. A provider failure is recorded as

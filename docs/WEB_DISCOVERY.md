@@ -33,6 +33,11 @@ URLs, credentials or claim text. A provider failure is recorded as
 
 The SerpApi Lens adapter is separate and accepts an already-public image URL;
 it never publishes uploaded images. Calling it sends that URL to SerpApi.
+Before sending it, the adapter requires the hostname to resolve locally only
+to public addresses; private, link-local, loopback and multicast addresses are
+rejected. SerpApi resolves and fetches the URL independently, so this local
+check cannot control its later DNS resolution. Use only URLs intended for public
+disclosure, without private tokens or sensitive query parameters.
 Configure the provider key locally, and do not log request URLs since SerpApi
 requires its key in the query string. No live provider call has been verified.
 

@@ -70,6 +70,35 @@ def test_image_vector_retrieval_preserves_caption():
             session.execute(delete(EmbeddingCache).where(EmbeddingCache.revision == token))
 
 
+def test_image_query_changes_fused_ranking():
+    """Handcrafted vectors check wiring; they are not a quality benchmark."""
+    factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
+    token = uuid.uuid4().hex
+    identity = EmbeddingIdentity("image-fusion-test", token, 512, "v1")
+    provider = type("Provider", (), {"identity": identity})()
+    source_ids = []
+    cases = [("balanced", [0.8, 0.6]), ("image match", [0.0, 1.0]), ("text match", [0.9, 0.1])]
+    try:
+        with factory.begin() as session:
+            for title, values in cases:
+                source = EvidenceSource(source_url="https://example.test/" + uuid.uuid4().hex, source_identity=uuid.uuid4().hex, title=title, content_hash="a" * 64, visibility="public")
+                session.add(source); session.flush(); source_ids.append(source.id)
+                image = EvidenceImage(source_id=source.id, storage_key="original/test", content_hash="b" * 64, mime_type="image/png", width=2, height=2)
+                session.add(image); session.flush()
+                cache_or_link(session, provider, uuid.uuid4().hex * 2, "image", values + [0.0] * 510, image_id=image.id)
+        with factory() as session:
+            text_only = retrieve_evidence(session, owner_scope=None, identity=identity, query_vector=[1.0, 0.0] + [0.0] * 510)
+            fused = retrieve_evidence(session, owner_scope=None, identity=identity, query_vector=[1.0, 0.0] + [0.0] * 510, query_image_vector=[0.0, 1.0] + [0.0] * 510)
+        assert [hit.title for hit in text_only] == ["text match", "balanced", "image match"]
+        assert {hit.title for hit in fused[:2]} == {"image match", "text match"}
+        assert fused[0].score == pytest.approx(fused[1].score)
+        assert fused[2].title == "balanced"
+    finally:
+        with factory.begin() as session:
+            session.execute(delete(EvidenceSource).where(EvidenceSource.id.in_(source_ids)))
+            session.execute(delete(EmbeddingCache).where(EmbeddingCache.revision == token))
+
+
 def test_synthetic_retrieval_recall_at_one():
     """Tiny deterministic sanity evaluation, not a real-world benchmark."""
     factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)

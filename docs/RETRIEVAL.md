@@ -14,6 +14,9 @@ version, and dimension. Segment hits are deduplicated by evidence record.
 Optionally, `query_image_vector` adds image-to-passage and image-to-image
 ranking streams in the same model space. This changes fusion weights and has
 not been evaluated as a real-world quality improvement.
+In a handcrafted three-image test, first-place matches in different streams
+tied and both ranked ahead of a candidate placed second in both streams. The
+tie-break is deterministic by identifier, not a confidence judgment.
 
 This is an internal service, not a verification verdict. Set
 `CONTEXT_DETECTIVE_STORED_RETRIEVAL_ENABLED=true` for the worker only after

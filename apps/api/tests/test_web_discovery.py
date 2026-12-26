@@ -32,3 +32,15 @@ def test_search_skips_malformed_urls_without_crashing():
         return io.BytesIO(json.dumps({"results": [{"url": "https://[invalid", "title": "bad"}, {"url": "https://example.test:bad/", "title": "bad port"}, {"url": "https://example.test/good", "title": "good"}]}).encode())
     leads = TavilySearch("test-key", opener=opener).search("claim", limit=3)
     assert [lead.url for lead in leads] == ["https://example.test/good"]
+
+
+def test_search_fills_limit_after_invalid_and_duplicate_results():
+    results = [
+        {"url": "https://example.test:invalid/", "title": "bad"},
+        {"url": "https://example.test/good", "title": "good"},
+        {"url": "https://example.test/good", "title": "duplicate"},
+        {"url": "https://example.test/second", "title": "second"},
+    ]
+    provider = TavilySearch("test-key", opener=lambda *args, **kwargs: io.BytesIO(json.dumps({"results": results}).encode()))
+    leads = provider.search("claim", limit=2)
+    assert [lead.url for lead in leads] == ["https://example.test/good", "https://example.test/second"]

@@ -48,6 +48,7 @@
 - Latest full regression: isolated PostgreSQL API suite passed 109 tests with 3 dependency deprecation warnings on 2026-12-26. Live provider verification was not run.
 - Provider smoke checks subsequently reported by the user: Tavily request completed; SerpApi request completed with one valid lead for a public synthetic image. These reports establish provider connectivity only, not quality or end-to-end worker verification.
 - Safe fetch now spends one shared time budget across DNS, request setup, headers and body, checking the remaining budget between phases and using it for socket timeouts. `python -m pytest tests/test_safe_fetch.py tests/test_web_discovery.py tests/test_image_discovery.py tests/test_discovery_smoke.py -q` from `apps/api` passed 31 tests on 2026-12-26 (629 dependency deprecation warnings). Blocking DNS and slowly streamed headers cannot yet be forcibly interrupted by this budget.
+- Provider lead validation now consistently filters malformed, oversized, control-character and duplicate URLs; Tavily also considers later results until the requested number of valid leads is reached. The safe-fetch, provider, smoke and discovery-service suite passed 36 tests in a disposable container on 2026-12-26. No live provider call was made for this check.
 
 ## Limitations and next step
 

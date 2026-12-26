@@ -4,7 +4,7 @@ import socket
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, build_opener
 
-from .web_discovery import DiscoveryLead, DiscoveryUnavailable, MAX_RESPONSE_BYTES, _NoRedirect
+from .web_discovery import DiscoveryLead, DiscoveryUnavailable, MAX_RESPONSE_BYTES, _NoRedirect, valid_lead_url
 from .safe_fetch import FetchRejected, public_addresses
 
 
@@ -45,11 +45,7 @@ class SerpApiLens:
             if not isinstance(item, dict): continue
             url, title = item.get("link"), item.get("title")
             if not isinstance(url, str) or not isinstance(title, str): continue
-            try:
-                candidate = urlsplit(url)
-                if candidate.scheme not in {"http", "https"} or not candidate.hostname or candidate.username or candidate.password or url in seen: continue
-            except ValueError:
-                continue
+            if not valid_lead_url(url) or url in seen: continue
             seen.add(url)
             leads.append(DiscoveryLead(url, title[:500], "", "serpapi_lens"))
             if len(leads) >= limit: break

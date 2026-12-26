@@ -37,3 +37,18 @@ def test_lens_never_sends_private_image_hosts_to_provider(address):
     with pytest.raises(ValueError, match="public HTTPS"):
         provider.search_public_image("https://example.test/image.png")
     assert calls == []
+
+
+def test_lens_skips_malformed_and_duplicate_results():
+    matches = [
+        {"link": "https://example.test:invalid/a", "title": "bad port"},
+        {"link": "https://example.test/\nunsafe", "title": "control"},
+        {"link": "https://example.test/" + "x" * 4096, "title": "long"},
+        {"link": "https://example.test/good", "title": "good"},
+        {"link": "https://example.test/good", "title": "duplicate"},
+        {"link": "https://example.test/second", "title": "second"},
+    ]
+    provider = SerpApiLens("test-key", resolver=resolve_to("93.184.216.34"),
+                           opener=lambda *args, **kwargs: io.BytesIO(json.dumps({"visual_matches": matches}).encode()))
+    leads = provider.search_public_image("https://example.test/image.png", limit=2)
+    assert [lead.url for lead in leads] == ["https://example.test/good", "https://example.test/second"]

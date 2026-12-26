@@ -10,8 +10,11 @@ def validate_worker_configuration(env):
     """Validate opt-in settings before loading models or processing jobs."""
     stored = env.get("CONTEXT_DETECTIVE_STORED_RETRIEVAL_ENABLED", "false").lower() == "true"
     web = env.get("CONTEXT_DETECTIVE_WEB_DISCOVERY_ENABLED", "false").lower() == "true"
+    image_query = env.get("CONTEXT_DETECTIVE_IMAGE_QUERY_ENABLED", "false").lower() == "true"
     if web and not stored:
         raise ValueError("web discovery requires stored retrieval to be enabled")
+    if image_query and not stored:
+        raise ValueError("image query requires stored retrieval to be enabled")
     required = ["DATABASE_URL"]
     if stored:
         required.append("CONTEXT_DETECTIVE_UPLOAD_DIRECTORY")
@@ -38,7 +41,7 @@ def main():
             store = EvidenceStore(os.environ["CONTEXT_DETECTIVE_EVIDENCE_DIRECTORY"])
             def discovery(query, owner, investigation_id, token):
                 return discover_and_ingest(query, owner_scope=owner, search_provider=search, factory=factory, store=store, lease=(investigation_id, token))
-        runner = DefaultRunner(factory, ClipProvider(cache_folder=os.getenv("HF_HOME")), os.environ["CONTEXT_DETECTIVE_UPLOAD_DIRECTORY"], discovery, store)
+        runner = DefaultRunner(factory, ClipProvider(cache_folder=os.getenv("HF_HOME")), os.environ["CONTEXT_DETECTIVE_UPLOAD_DIRECTORY"], discovery, store, use_image_query=os.getenv("CONTEXT_DETECTIVE_IMAGE_QUERY_ENABLED", "false").lower() == "true")
     while True:
         with factory() as session:
             claimed = claim_job(session)

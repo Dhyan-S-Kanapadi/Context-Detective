@@ -9,12 +9,13 @@ from .models import EvidenceArtifact, Investigation, Job, UploadedAsset
 
 
 class DefaultRunner:
-    def __init__(self, factory=None, provider=None, upload_directory=None, discovery=None, evidence_store=None):
+    def __init__(self, factory=None, provider=None, upload_directory=None, discovery=None, evidence_store=None, use_image_query=False):
         self.factory = factory
         self.provider = provider
         self.upload_directory = upload_directory
         self.discovery = discovery
         self.evidence_store = evidence_store
+        self.use_image_query = use_image_query
 
     def run(self, investigation_id, lease_token=None):
         if self.factory and self.provider and self.upload_directory and lease_token:
@@ -49,11 +50,17 @@ class DefaultRunner:
         if not vectors:
             raise ValueError("claim contains no embedding segments")
         vector = validate_vector([sum(row[index] for row in vectors) for index in range(self.provider.identity.dimension)], self.provider.identity.dimension)
+        image_vector = None
+        if self.use_image_query:
+            encoded_images = self.provider.embed_images([str(image_path)])
+            if len(encoded_images) != 1:
+                raise ValueError("embedding provider returned an incomplete image batch")
+            image_vector = validate_vector(encoded_images[0], self.provider.identity.dimension)
         with self.factory.begin() as session:
             job = session.execute(select(Job).where(Job.investigation_id == investigation_id).with_for_update()).scalar_one_or_none()
             if not job or job.state != "running" or job.lease_token != lease_token or not job.lease_expires_at or job.lease_expires_at <= datetime.now(timezone.utc):
                 return
-            hits = retrieve_evidence(session, owner_scope=owner, identity=self.provider.identity, query_vector=vector, query_text=prepared.claim.normalized_claim)
+            hits = retrieve_evidence(session, owner_scope=owner, identity=self.provider.identity, query_vector=vector, query_text=prepared.claim.normalized_claim, query_image_vector=image_vector)
             session.add(EvidenceArtifact(investigation_id=investigation_id, kind="stored_retrieval", payload={"candidates": [{"source_id": str(hit.source_id), "passage_id": str(hit.passage_id) if hit.passage_id else None, "image_id": str(hit.image_id) if hit.image_id else None, "score": hit.score} for hit in hits], "limitations": ["Similarity is not verification.", "Long-claim segment vectors are averaged."] if len(segments) > 1 else ["Similarity is not verification."]}))
         if self.discovery is not None:
             from .web_discovery import DiscoveryUnavailable
@@ -82,7 +89,7 @@ class DefaultRunner:
                     job = session.execute(select(Job).where(Job.investigation_id == investigation_id).with_for_update()).scalar_one_or_none()
                     if not job or job.state != "running" or job.lease_token != lease_token or not job.lease_expires_at or job.lease_expires_at <= datetime.now(timezone.utc):
                         return
-                    refreshed = retrieve_evidence(session, owner_scope=owner, identity=self.provider.identity, query_vector=vector, query_text=prepared.claim.normalized_claim)
+                    refreshed = retrieve_evidence(session, owner_scope=owner, identity=self.provider.identity, query_vector=vector, query_text=prepared.claim.normalized_claim, query_image_vector=image_vector)
                     session.add(EvidenceArtifact(investigation_id=investigation_id, kind="web_retrieval", payload={"candidates": [{"source_id": str(hit.source_id), "passage_id": str(hit.passage_id) if hit.passage_id else None, "image_id": str(hit.image_id) if hit.image_id else None, "score": hit.score} for hit in refreshed if hit.source_id in discovered.source_ids], "limitations": ["Web sources are untrusted; similarity is not verification."]}))
 
 

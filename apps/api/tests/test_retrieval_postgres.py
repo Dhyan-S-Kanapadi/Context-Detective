@@ -44,6 +44,8 @@ def test_hybrid_retrieval_filters_private_evidence_and_model_space():
 def test_retrieval_rejects_invalid_query():
     with pytest.raises(ValueError):
         retrieve_evidence(None, owner_scope=None, identity=EmbeddingIdentity("x", "v", 512, "v"), query_vector=[0.0] * 512)
+    with pytest.raises(ValueError):
+        retrieve_evidence(None, owner_scope=None, identity=EmbeddingIdentity("x", "v", 512, "v"), query_vector=[1.0] + [0.0] * 511, query_image_vector=[0.0] * 512)
 
 
 def test_image_vector_retrieval_preserves_caption():

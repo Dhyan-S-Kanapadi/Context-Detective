@@ -11,6 +11,9 @@ PostgreSQL full-text search ranks passage text; pgvector cosine distance ranks
 compatible text and image embeddings. Each stream contributes reciprocal rank
 `1 / (60 + rank)`. Matching requires exact model, revision, preprocessing
 version, and dimension. Segment hits are deduplicated by evidence record.
+Optionally, `query_image_vector` adds image-to-passage and image-to-image
+ranking streams in the same model space. This changes fusion weights and has
+not been evaluated as a real-world quality improvement.
 
 This is an internal service, not a verification verdict. Set
 `CONTEXT_DETECTIVE_STORED_RETRIEVAL_ENABLED=true` for the worker only after
@@ -19,6 +22,11 @@ cache. The opt-in worker saves candidate IDs internally and still reports
 `pipeline_not_implemented`. For a long claim it embeds all CLIP segments in
 batches of up to 16 and averages their normalized vectors; averaging can obscure
 details, so the artifact records this limitation. No model is loaded by default.
+Set `CONTEXT_DETECTIVE_IMAGE_QUERY_ENABLED=true` alongside stored retrieval to
+embed the uploaded image locally and include it in retrieval. This flag defaults
+to false, does not send the image to an external provider, and requires the
+same embedding model for the query and stored evidence. Image discovery through
+SerpApi is a separate operation.
 
 The PostgreSQL synthetic sanity evaluation contains three manually constructed
 orthogonal-vector queries and achieved recall@1 of 3/3. It is not a real-world

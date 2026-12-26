@@ -3,6 +3,11 @@ import pytest
 from app.run_worker import validate_worker_configuration
 
 
+def test_image_query_requires_stored_retrieval():
+    with pytest.raises(ValueError, match="image query requires stored retrieval"):
+        validate_worker_configuration({"DATABASE_URL": "configured", "CONTEXT_DETECTIVE_IMAGE_QUERY_ENABLED": "true"})
+
+
 def test_default_worker_requires_only_database():
     validate_worker_configuration({"DATABASE_URL": "configured"})
 

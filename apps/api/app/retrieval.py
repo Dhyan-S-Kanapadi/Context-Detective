@@ -23,7 +23,7 @@ class RetrievalHit:
     score: float
 
 
-def retrieve_evidence(session, *, owner_scope: str | None, identity: EmbeddingIdentity, query_vector, query_text: str = "", limit: int = 10) -> list[RetrievalHit]:
+def retrieve_evidence(session, *, owner_scope: str | None, identity: EmbeddingIdentity, query_vector, query_text: str = "", limit: int = 10, query_image_vector=None) -> list[RetrievalHit]:
     """Rank visible passages and images with reciprocal-rank fusion.
 
     A trusted caller supplies owner_scope. Public records are visible to all;
@@ -34,6 +34,7 @@ def retrieve_evidence(session, *, owner_scope: str | None, identity: EmbeddingId
     if identity.dimension != 512:
         raise ValueError("retrieval requires 512-dimensional embeddings")
     vector = validate_vector(query_vector, identity.dimension)
+    image_vector = validate_vector(query_image_vector, identity.dimension) if query_image_vector is not None else None
     visible = EvidenceSource.visibility == "public"
     if owner_scope:
         visible = or_(visible, and_(EvidenceSource.visibility == "private", EvidenceSource.owner_scope == owner_scope))
@@ -67,6 +68,10 @@ def retrieve_evidence(session, *, owner_scope: str | None, identity: EmbeddingId
         .order_by(distance, EvidenceImage.id).limit(candidate_limit))
     add(session.execute(passage_query).all())
     add(session.execute(image_query).all())
+    if image_vector is not None:
+        image_distance = EmbeddingCache.vector.cosine_distance(image_vector)
+        add(session.execute(passage_query.order_by(None).order_by(image_distance, EvidencePassage.id)).all())
+        add(session.execute(image_query.order_by(None).order_by(image_distance, EvidenceImage.id)).all())
     if query_text.strip():
         document = func.to_tsvector("english", EvidencePassage.text)
         terms = func.plainto_tsquery("english", query_text)

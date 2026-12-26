@@ -9,11 +9,54 @@ from sqlalchemy import create_engine, delete, select
 from sqlalchemy.orm import sessionmaker
 
 from app.embeddings import EmbeddingIdentity, cache_or_link
-from app.models import EmbeddingCache, EvidenceArtifact, EvidencePassage, EvidenceSource, Investigation, Job, UploadedAsset
+from app.models import EmbeddingCache, EvidenceArtifact, EvidenceImage, EvidencePassage, EvidenceSource, Investigation, Job, UploadedAsset
 from app.worker import DefaultRunner, fail_exhausted_job, finish_job, renew_job_lease
 
 DATABASE_URL = os.getenv("POSTGRES_TEST_DATABASE_URL")
 pytestmark = pytest.mark.skipif(not DATABASE_URL, reason="PostgreSQL test URL required")
+
+
+def test_worker_opt_in_embeds_uploaded_image_and_retrieves_visible_image(tmp_path):
+    factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
+    token = uuid.uuid4().hex
+    class Provider:
+        identity = EmbeddingIdentity("worker-image-query", token, 512, "v1")
+        def __init__(self): self.image_inputs = []
+        def segment_text(self, text): return [text]
+        def embed_texts(self, texts): return [[1.0] + [0.0] * 511 for _ in texts]
+        def embed_images(self, paths):
+            self.image_inputs.extend(paths)
+            return [[0.0, 1.0] + [0.0] * 510 for _ in paths]
+    provider = Provider()
+    image = tmp_path / "image.png"
+    Image.new("RGB", (4, 4), "blue").save(image)
+    digest = hashlib.sha256(image.read_bytes()).hexdigest()
+    source_ids = []
+    with factory.begin() as session:
+        investigation = Investigation(owner_scope=token, claim="synthetic", timezone="UTC", status="running")
+        session.add(investigation); session.flush(); investigation_id = investigation.id
+        session.add(Job(investigation_id=investigation_id, state="running", lease_token=token, lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=2), attempt=1))
+        session.add(UploadedAsset(investigation_id=investigation_id, storage_key="image.png", sha256=digest, media_type="image/png", byte_size=image.stat().st_size))
+        for owner in (token, "another-owner"):
+            source = EvidenceSource(source_identity=uuid.uuid4().hex, source_url="https://example.test/" + uuid.uuid4().hex, title="synthetic image", content_hash=digest, visibility="private", owner_scope=owner)
+            session.add(source); session.flush(); source_ids.append(source.id)
+            evidence = EvidenceImage(source_id=source.id, storage_key="original/test", content_hash=digest, mime_type="image/png", width=4, height=4)
+            session.add(evidence); session.flush()
+            cache_or_link(session, provider, uuid.uuid4().hex * 2, "image", [0.0, 1.0] + [0.0] * 510, image_id=evidence.id)
+    try:
+        report, error = DefaultRunner(factory, provider, str(tmp_path), use_image_query=True).run(investigation_id, token)
+        assert report is None and error["code"] == "pipeline_not_implemented"
+        assert provider.image_inputs == [str(image)]
+        with factory() as session:
+            artifact = session.execute(select(EvidenceArtifact).where(EvidenceArtifact.investigation_id == investigation_id, EvidenceArtifact.kind == "stored_retrieval")).scalar_one()
+            ids = {candidate["source_id"] for candidate in artifact.payload["candidates"]}
+            assert str(source_ids[0]) in ids and str(source_ids[1]) not in ids
+            assert artifact.payload["candidates"][0]["score"] == pytest.approx(2 / 61)
+    finally:
+        with factory.begin() as session:
+            session.execute(delete(Investigation).where(Investigation.id == investigation_id))
+            session.execute(delete(EvidenceSource).where(EvidenceSource.id.in_(source_ids)))
+            session.execute(delete(EmbeddingCache).where(EmbeddingCache.revision == token))
 
 
 @pytest.mark.parametrize("state,attempt,seconds,expected", [("running", 3, -1, True), ("queued", 3, None, True), ("running", 3, 60, False), ("running", 2, -1, False)])

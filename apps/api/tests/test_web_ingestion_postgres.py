@@ -192,3 +192,23 @@ def test_concurrent_web_ingestion_reuses_same_source_and_file(tmp_path):
     finally:
         with factory.begin() as session:
             session.execute(delete(EvidenceSource).where(EvidenceSource.owner_scope == owner))
+
+
+def test_uncertain_web_commit_retains_finalized_file(tmp_path, monkeypatch):
+    """Fault injection: uncertain outcomes must never trigger file deletion."""
+    import app.web_ingestion as module
+    from app.evidence_repository import UncertainCommitError
+    factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
+    owner = uuid.uuid4().hex
+    store = EvidenceStore(str(tmp_path / "storage"))
+    finalized = []
+    def uncertain(session, operation_store, keys, operation):
+        finalized.extend(keys)
+        raise UncertainCommitError("synthetic-operation")
+    monkeypatch.setattr(module, "commit_with_finalized_files", uncertain)
+    source = FetchedSource(f"https://example.test/{owner}", "text/plain", b"synthetic uncertain commit")
+    with pytest.raises(UncertainCommitError):
+        ingest_web_source(factory, store, source, title="Synthetic", visibility="private", owner_scope=owner)
+    assert len(finalized) == 1 and store.read(finalized[0]) == source.body
+    with factory() as session:
+        assert session.execute(select(EvidenceSource).where(EvidenceSource.owner_scope == owner)).scalar_one_or_none() is None

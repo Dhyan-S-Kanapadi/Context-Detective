@@ -53,6 +53,7 @@
 - Full API regression after these changes: 116 passed, 2 deprecation warnings on 2026-12-26 in a disposable container using the isolated PostgreSQL service. The container installed the declared dev extras plus `httpx2` and mounted the repository at its expected layout; no live providers were contacted.
 - Both providers now return only HTTPS leads on port 443, matching the safe-fetch policy, so unusable HTTP leads do not consume the result limit. The focused provider/fetch suite passed 33 tests on 2026-12-26; its host environment produced dependency warnings.
 - An explicit operator CLI now exposes public-image discovery and owner-private ingestion, requiring external-request confirmation and local credentials. The complete PostgreSQL-backed API suite passed 119 tests (2 deprecation warnings) before two additional CLI failure-path tests were added; the subsequent focused CLI/discovery suite passed 17 tests. The CLI itself has not been exercised against a live provider, and image discovery remains disconnected from the worker.
+- A synthetic-provider CLI integration test now verifies private PostgreSQL persistence and original-byte readback in a fresh session. The CLI, discovery and isolated PostgreSQL ingestion suite passed 21 tests. This test does not make live network requests.
 
 ## Limitations and next step
 

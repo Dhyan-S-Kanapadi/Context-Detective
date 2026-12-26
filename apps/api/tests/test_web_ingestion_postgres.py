@@ -119,6 +119,46 @@ def test_public_image_discovery_persists_private_source(tmp_path):
             session.execute(delete(EvidenceSource).where(EvidenceSource.owner_scope == owner))
 
 
+def test_public_image_cli_persists_private_source_in_postgres(tmp_path, monkeypatch, capsys):
+    import json
+    from app import image_discovery_cli as cli
+    from app.discovery_service import discover_public_image_and_ingest
+    from app.web_discovery import DiscoveryLead
+
+    factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
+    owner = uuid.uuid4().hex
+    source_url = f"https://example.test/{owner}"
+    store_root = tmp_path / "storage"
+    class Provider:
+        def search_public_image(self, image_url, *, limit):
+            assert image_url == "https://example.test/public.png" and limit == 1
+            return [DiscoveryLead(source_url, "Synthetic match", "", "serpapi_lens")]
+    def discover(image_url, **kwargs):
+        return discover_public_image_and_ingest(
+            image_url, **kwargs,
+            fetch=lambda url: FetchedSource(url, "text/plain", b"Synthetic image match."))
+    monkeypatch.setenv("DATABASE_URL", DATABASE_URL)
+    monkeypatch.setenv("SERPAPI_API_KEY", "synthetic-test-key")
+    monkeypatch.setattr(cli, "SerpApiLens", lambda key: Provider())
+    monkeypatch.setattr(cli, "discover_public_image_and_ingest", discover)
+    try:
+        result = cli.main(["--public-image-url", "https://example.test/public.png",
+                           "--owner-scope", owner, "--evidence-directory", str(store_root),
+                           "--limit", "1", "--confirm-external-request"])
+        output = capsys.readouterr()
+        assert result == 0
+        assert json.loads(output.out) == {"accepted": 1, "rejected": 0, "unchanged": 0, "budget_exhausted": False}
+        assert "synthetic-test-key" not in output.out + output.err
+        with factory() as session:
+            source = session.execute(select(EvidenceSource).where(EvidenceSource.owner_scope == owner)).scalar_one()
+            assert source.visibility == "private" and source.provenance["discovery_provider"] == "serpapi_lens"
+            assert EvidenceStore(str(store_root)).read(source.provenance["article_storage_key"]) == b"Synthetic image match."
+    finally:
+        with factory.begin() as session:
+            session.execute(delete(EvidenceSource).where(EvidenceSource.owner_scope == owner))
+        factory.kw["bind"].dispose()
+
+
 def test_expired_lease_cannot_ingest(tmp_path):
     from datetime import datetime, timedelta, timezone
     from app.models import Investigation, Job

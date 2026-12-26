@@ -91,6 +91,34 @@ def test_discovery_service_persists_private_source(tmp_path):
             session.execute(delete(EvidenceSource).where(EvidenceSource.owner_scope == owner))
 
 
+def test_public_image_discovery_persists_private_source(tmp_path):
+    from app.discovery_service import discover_public_image_and_ingest
+    from app.web_discovery import DiscoveryLead
+    factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
+    owner = uuid.uuid4().hex
+    url = f"https://example.test/{owner}"
+    class Provider:
+        def search_public_image(self, image_url, *, limit):
+            assert image_url == "https://example.test/public.png"
+            return [DiscoveryLead(url, "Synthetic", "", "serpapi_lens")]
+    try:
+        store = EvidenceStore(str(tmp_path / "storage"))
+        result = discover_public_image_and_ingest(
+            "https://example.test/public.png", owner_scope=owner, image_provider=Provider(),
+            factory=factory, store=store,
+            fetch=lambda address: FetchedSource(address, "text/plain", b"Synthetic image match."))
+        assert len(result.source_ids) == 1
+        with factory() as session:
+            source = session.get(EvidenceSource, result.source_ids[0])
+            assert source.visibility == "private" and source.owner_scope == owner
+            assert source.provenance["discovery_provider"] == "serpapi_lens"
+            assert store.read(source.provenance["article_storage_key"]) == b"Synthetic image match."
+            assert session.execute(select(EvidencePassage).where(EvidencePassage.source_id == source.id)).scalar_one().text == "Synthetic image match."
+    finally:
+        with factory.begin() as session:
+            session.execute(delete(EvidenceSource).where(EvidenceSource.owner_scope == owner))
+
+
 def test_expired_lease_cannot_ingest(tmp_path):
     from datetime import datetime, timedelta, timezone
     from app.models import Investigation, Job

@@ -43,6 +43,11 @@ URLs, credentials or claim text. A provider failure is recorded as
 
 The SerpApi Lens adapter is separate and accepts an already-public image URL;
 it never publishes uploaded images. Calling it sends that URL to SerpApi.
+For explicitly authorized use, `discover_public_image_and_ingest` in
+`app.discovery_service` sends a supplied public URL to the image provider and
+passes returned page leads through the same safe fetch, private owner-scoped
+storage and optional lease checks as text discovery. This is a service-level
+integration; the worker does not automatically invoke image discovery.
 Before sending it, the adapter requires the hostname to resolve locally only
 to public addresses; private, link-local, loopback and multicast addresses are
 rejected. SerpApi resolves and fetches the URL independently, so this local

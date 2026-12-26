@@ -72,3 +72,20 @@ def discover_and_ingest(query, *, owner_scope, search_provider, factory, store, 
         except (FetchRejected, ExtractionRejected, ValueError):
             rejected += 1
     return DiscoveryResult(tuple(source_ids), rejected, unchanged, budget_exhausted)
+
+
+def discover_public_image_and_ingest(image_url, *, owner_scope, image_provider, factory, store, limit=5, fetch=fetch_source, ingest=ingest_web_source, lease=None, max_seconds=45):
+    """Search an explicitly supplied public URL and import matching pages privately.
+
+    The caller authorizes disclosure of this URL to the image provider. The
+    provider validates it; this function never publishes a local image. Matches
+    remain untrusted leads and pass through the regular safe-fetch boundary.
+    """
+    class PublicImageSearch:
+        def search(self, _query, *, limit):
+            return image_provider.search_public_image(image_url, limit=limit)
+
+    return discover_and_ingest("public image search", owner_scope=owner_scope,
+                               search_provider=PublicImageSearch(), factory=factory,
+                               store=store, limit=limit, fetch=fetch, ingest=ingest,
+                               lease=lease, max_seconds=max_seconds)

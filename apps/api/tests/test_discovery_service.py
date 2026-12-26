@@ -28,7 +28,7 @@ def test_discovery_is_bounded_and_imports_only_owner_private_records():
         return source_id, "created"
     result = discover_and_ingest("claim", owner_scope="owner-a", search_provider=provider, factory=None, store=None, limit=2, fetch=fetch, ingest=ingest)
     assert provider.calls == [("claim", 2)] and fetched == [lead.url for lead in leads[:2]]
-    assert imported == [{"title": "A", "visibility": "private", "owner_scope": "owner-a"}]
+    assert imported == [{"title": "A", "visibility": "private", "owner_scope": "owner-a", "discovery_provider": "tavily"}]
     assert result.source_ids == (source_id,) and result.rejected == 1
 
 

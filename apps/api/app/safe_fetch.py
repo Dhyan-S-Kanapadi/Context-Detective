@@ -4,7 +4,8 @@ import ipaddress
 import socket
 import ssl
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 MAX_SOURCE_BYTES = 2_000_000
@@ -19,6 +20,7 @@ class FetchedSource:
     url: str
     content_type: str
     body: bytes
+    fetched_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
 
 def public_addresses(hostname: str, resolver=socket.getaddrinfo) -> list[str]:

@@ -21,6 +21,10 @@ are untrusted and do not establish a verdict. New sources are embedded locally
 and matching results are recorded in a separate internal `web_retrieval`
 artifact after a lease check. Candidate limits can exclude a discovered source;
 the previous stored-retrieval artifact remains unchanged.
+Each newly stored source version records its original-byte hash, fetch time,
+content type, extraction version and discovery provider. An unchanged reimport
+keeps the existing version and its original provenance; it is not a separate
+fetch-event audit log.
 The worker renews the job lease every 15 seconds while processing. If renewal
 fails, later writes still require a valid lease and cannot complete an expired job.
 Before a provider search and each source fetch, the worker checks that the lease

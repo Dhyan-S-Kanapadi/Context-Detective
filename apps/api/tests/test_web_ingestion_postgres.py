@@ -31,6 +31,7 @@ def test_web_ingestion_preserves_original_and_reimports_idempotently(tmp_path):
             row = session.get(EvidenceSource, source_id)
             assert store.read(row.provenance["article_storage_key"]) == source.body
             assert row.provenance["article_sha256"] == hashlib.sha256(source.body).hexdigest()
+            assert row.provenance["fetched_at"] == source.fetched_at.isoformat()
             assert session.execute(select(EvidencePassage).where(EvidencePassage.source_id == source_id)).scalar_one().text == "Synthetic source text."
         changed = FetchedSource(url, "text/html", b"<article>Updated synthetic source.</article>")
         assert ingest_web_source(factory, store, changed, title="Synthetic", visibility="private", owner_scope=token) == (source_id, "updated")
@@ -81,6 +82,7 @@ def test_discovery_service_persists_private_source(tmp_path):
         with factory() as session:
             source = session.get(EvidenceSource, result.source_ids[0])
             assert source.visibility == "private" and source.owner_scope == owner
+            assert source.provenance["discovery_provider"] == "tavily"
             assert session.execute(select(EvidencePassage).where(EvidencePassage.source_id == source.id)).scalar_one().text == "Synthetic evidence text."
     finally:
         with factory.begin() as session:

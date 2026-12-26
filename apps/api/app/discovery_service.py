@@ -52,7 +52,7 @@ def discover_and_ingest(query, *, owner_scope, search_provider, factory, store, 
             fetched = fetch(lead.url)
             if fetched.url != lead.url:
                 raise FetchRejected("source URL changed")
-            kwargs = {"title": lead.title, "visibility": "private", "owner_scope": owner_scope}
+            kwargs = {"title": lead.title, "visibility": "private", "owner_scope": owner_scope, "discovery_provider": lead.provider}
             if lease is not None:
                 kwargs["lease"] = lease
             source_id, action = ingest(factory, store, fetched, **kwargs)

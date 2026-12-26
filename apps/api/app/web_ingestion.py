@@ -15,12 +15,14 @@ class LeaseExpired(RuntimeError):
     """A worker may no longer commit evidence for this job."""
 
 
-def ingest_web_source(factory, store, fetched, *, title: str, visibility: str, owner_scope: str | None, lease=None):
+def ingest_web_source(factory, store, fetched, *, title: str, visibility: str, owner_scope: str | None, lease=None, discovery_provider: str | None = None):
     """Store original bytes and passages atomically per source, retaining old files."""
     if visibility not in {"public", "private"} or (visibility == "private" and (not owner_scope or not owner_scope.strip())):
         raise ValueError("public or owner-scoped private visibility is required")
     if not isinstance(title, str) or not title.strip() or len(title) > 500:
         raise ValueError("title must be 1 to 500 characters")
+    if discovery_provider is not None and discovery_provider not in {"tavily", "serpapi_lens"}:
+        raise ValueError("unsupported discovery provider")
     extracted = extract_source(fetched)
     identity = hashlib.sha256(fetched.url.encode("utf-8")).hexdigest()
     fingerprint = hashlib.sha256(json.dumps({"version": "web-source-v1", "url": fetched.url, "title": title, "body_sha256": extracted.original_sha256, "extraction": extracted.extraction_version, "chunking": CHUNKING_VERSION}, sort_keys=True).encode()).hexdigest()
@@ -41,7 +43,7 @@ def ingest_web_source(factory, store, fetched, *, title: str, visibility: str, o
             staged, digest, _ = store.stage_bytes(fetched.body)
             key = store.finalize(staged, digest)
             staged = None
-            provenance = {"origin": "web", "article_storage_key": key, "article_sha256": digest, "content_type": fetched.content_type, "extraction_version": extracted.extraction_version}
+            provenance = {"origin": "web", "article_storage_key": key, "article_sha256": digest, "content_type": fetched.content_type, "extraction_version": extracted.extraction_version, "fetched_at": fetched.fetched_at.isoformat(), "discovery_provider": discovery_provider}
             item = SourceInput(fetched.url, title, fingerprint, visibility, owner_scope, identity, provenance=provenance)
             passages = [(index, value, hashlib.sha256(value.encode()).hexdigest(), CHUNKING_VERSION) for index, value in enumerate(chunk_article(extracted.text))]
             def persist():

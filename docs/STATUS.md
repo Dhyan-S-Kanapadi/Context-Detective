@@ -51,6 +51,7 @@
 - Provider lead validation now consistently filters malformed, oversized, control-character and duplicate URLs; Tavily also considers later results until the requested number of valid leads is reached. The safe-fetch, provider, smoke and discovery-service suite passed 36 tests in a disposable container on 2026-12-26. No live provider call was made for this check.
 - Explicit public-image discovery can now pass SerpApi leads through safe fetch and owner-private web ingestion with the existing lease checks; it does not upload local images or run automatically in the worker. The focused discovery and isolated PostgreSQL ingestion suite passed 48 tests on 2026-12-26, including synthetic image-provider-to-private-storage integration. This is not an end-to-end live-provider test.
 - Full API regression after these changes: 116 passed, 2 deprecation warnings on 2026-12-26 in a disposable container using the isolated PostgreSQL service. The container installed the declared dev extras plus `httpx2` and mounted the repository at its expected layout; no live providers were contacted.
+- Both providers now return only HTTPS leads on port 443, matching the safe-fetch policy, so unusable HTTP leads do not consume the result limit. The focused provider/fetch suite passed 33 tests on 2026-12-26; its host environment produced dependency warnings.
 
 ## Limitations and next step
 

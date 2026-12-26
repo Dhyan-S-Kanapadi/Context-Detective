@@ -36,6 +36,9 @@ def test_search_skips_malformed_urls_without_crashing():
 
 def test_search_fills_limit_after_invalid_and_duplicate_results():
     results = [
+        {"url": "http://example.test/insecure", "title": "insecure"},
+        {"url": "https://example.test:80/wrong", "title": "wrong port"},
+        {"url": "https://example.test/space here", "title": "space"},
         {"url": "https://example.test:invalid/", "title": "bad"},
         {"url": "https://example.test/good", "title": "good"},
         {"url": "https://example.test/good", "title": "duplicate"},

@@ -41,6 +41,8 @@ def test_lens_never_sends_private_image_hosts_to_provider(address):
 
 def test_lens_skips_malformed_and_duplicate_results():
     matches = [
+        {"link": "http://example.test/insecure", "title": "insecure"},
+        {"link": "https://example.test:80/wrong", "title": "wrong port"},
         {"link": "https://example.test:invalid/a", "title": "bad port"},
         {"link": "https://example.test/\nunsafe", "title": "control"},
         {"link": "https://example.test/" + "x" * 4096, "title": "long"},

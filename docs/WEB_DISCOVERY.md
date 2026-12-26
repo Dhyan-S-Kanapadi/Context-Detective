@@ -16,9 +16,10 @@ before loading the model. Enabling web
 discovery without stored retrieval, a Tavily key, or an evidence directory
 causes startup to fail with the missing setting names, without printing values.
 At most five leads are fetched, and accepted sources are stored privately for the
-investigation owner. Sources
-are untrusted and do not establish a verdict. New sources are embedded locally
-and matching results are recorded in a separate internal `web_retrieval`
+investigation owner. Sources are untrusted and do not establish a verdict.
+Provider results are filtered to HTTPS URLs on port 443 before they count toward
+the lead limit; safe fetch then validates DNS and the response independently.
+New sources are embedded locally and matching results are recorded in a separate internal `web_retrieval`
 artifact after a lease check. Candidate limits can exclude a discovered source;
 the previous stored-retrieval artifact remains unchanged.
 Each newly stored source version records its original-byte hash, fetch time,

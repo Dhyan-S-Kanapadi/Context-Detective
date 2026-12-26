@@ -25,12 +25,12 @@ class DiscoveryUnavailable(RuntimeError):
 
 
 def valid_lead_url(url: str) -> bool:
-    """Filter malformed provider output; safe fetch still validates DNS and HTTPS."""
-    if not isinstance(url, str) or len(url) > 4096 or any(ord(char) < 32 or ord(char) == 127 for char in url):
+    """Filter unfetchable provider output; safe fetch still validates DNS."""
+    if not isinstance(url, str) or len(url) > 4096 or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in url):
         return False
     try:
         parsed = urlsplit(url)
-        return bool(parsed.scheme in {"http", "https"} and parsed.hostname and not parsed.username and not parsed.password and parsed.port in (None, 80, 443))
+        return bool(parsed.scheme == "https" and parsed.hostname and not parsed.username and not parsed.password and parsed.port in (None, 443))
     except ValueError:
         return False
 

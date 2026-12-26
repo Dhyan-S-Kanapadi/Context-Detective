@@ -1,0 +1,201 @@
+import hashlib
+import os
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from PIL import Image
+from sqlalchemy import create_engine, delete, select
+from sqlalchemy.orm import sessionmaker
+
+from app.embeddings import EmbeddingIdentity, cache_or_link
+from app.models import EmbeddingCache, EvidenceArtifact, EvidencePassage, EvidenceSource, Investigation, Job, UploadedAsset
+from app.worker import DefaultRunner, finish_job, renew_job_lease
+
+DATABASE_URL = os.getenv("POSTGRES_TEST_DATABASE_URL")
+pytestmark = pytest.mark.skipif(not DATABASE_URL, reason="PostgreSQL test URL required")
+
+
+def test_lease_renewal_rejects_wrong_expired_and_finished_jobs():
+    factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
+    token = uuid.uuid4().hex
+    with factory.begin() as session:
+        investigation = Investigation(owner_scope=token, claim="synthetic", timezone="UTC", status="running")
+        session.add(investigation); session.flush(); investigation_id = investigation.id
+        session.add(Job(investigation_id=investigation_id, state="running", lease_token=token, lease_expires_at=datetime.now(timezone.utc) + timedelta(seconds=10), attempt=1))
+    try:
+        with factory() as session:
+            assert not renew_job_lease(session, investigation_id, "wrong")
+            assert renew_job_lease(session, investigation_id, token, 120)
+        with factory.begin() as session:
+            job = session.get(Job, investigation_id)
+            assert job.lease_expires_at > datetime.now(timezone.utc) + timedelta(seconds=60)
+            job.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        with factory() as session:
+            assert not renew_job_lease(session, investigation_id, token)
+        with factory.begin() as session:
+            job = session.get(Job, investigation_id)
+            job.state = "finished"; job.lease_expires_at = datetime.now(timezone.utc) + timedelta(minutes=1)
+        with factory() as session:
+            assert not renew_job_lease(session, investigation_id, token)
+    finally:
+        with factory.begin() as session:
+            session.execute(delete(Investigation).where(Investigation.id == investigation_id))
+
+
+def test_worker_stores_scoped_retrieval_but_no_verdict(tmp_path):
+    factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
+    token = uuid.uuid4().hex
+    class Provider:
+        identity = EmbeddingIdentity("worker-test", token, 512, "v1")
+        def __init__(self): self.seen = []
+        def segment_text(self, text): return ["synthetic", "blue image"]
+        def embed_texts(self, texts):
+            self.seen.extend(texts)
+            return [[1.0] + [0.0] * 511 for _ in texts]
+    provider = Provider()
+    image = tmp_path / "image.png"; Image.new("RGB", (4, 4), "blue").save(image)
+    digest = hashlib.sha256(image.read_bytes()).hexdigest()
+    with factory.begin() as session:
+        investigation = Investigation(owner_scope=token, claim="synthetic blue image", timezone="UTC", status="running")
+        session.add(investigation); session.flush(); investigation_id = investigation.id
+        session.add(Job(investigation_id=investigation_id, state="running", lease_token=token, lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=2), attempt=1))
+        session.add(UploadedAsset(investigation_id=investigation_id, storage_key="image.png", sha256=digest, media_type="image/png", byte_size=image.stat().st_size))
+        source = EvidenceSource(source_identity=token, source_url="https://example.test/" + token, title="synthetic", content_hash=digest, visibility="private", owner_scope=token)
+        session.add(source); session.flush(); source_id = source.id
+        passage = EvidencePassage(source_id=source.id, position=0, text="synthetic blue image", content_hash=digest, chunking_version="test")
+        session.add(passage); session.flush()
+        cache_or_link(session, provider, digest, "text", [1.0] + [0.0] * 511, passage_id=passage.id, segment_index=0)
+    try:
+        discovery_calls = []
+        runner = DefaultRunner(factory, provider, str(tmp_path), lambda *args: discovery_calls.append(args))
+        report, error = runner.run(investigation_id, token)
+        assert report is None and error["code"] == "pipeline_not_implemented"
+        assert provider.seen == ["synthetic", "blue image"]
+        assert discovery_calls == [("synthetic blue image", token, investigation_id, token)]
+        with factory() as session:
+            artifacts = session.execute(select(EvidenceArtifact).where(EvidenceArtifact.investigation_id == investigation_id)).scalars().all()
+            assert len(artifacts) == 1
+            assert artifacts[0].payload["candidates"][0]["source_id"] == str(source_id)
+            assert "Long-claim segment vectors are averaged." in artifacts[0].payload["limitations"]
+        runner.run(investigation_id, "stale-token")
+        with factory.begin() as session:
+            session.get(Job, investigation_id).lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        runner.run(investigation_id, token)
+        with factory() as session:
+            assert len(session.execute(select(EvidenceArtifact).where(EvidenceArtifact.investigation_id == investigation_id)).scalars().all()) == 1
+            assert finish_job(session, investigation_id, token, None, {"code": "pipeline_not_implemented"}) is False
+        assert len(discovery_calls) == 1
+    finally:
+        with factory.begin() as session:
+            session.execute(delete(Investigation).where(Investigation.id == investigation_id))
+            session.execute(delete(EvidenceSource).where(EvidenceSource.id == source_id))
+            session.execute(delete(EmbeddingCache).where(EmbeddingCache.revision == token))
+
+
+def test_worker_embeds_and_records_discovered_private_source(tmp_path):
+    from app.discovery_service import DiscoveryResult
+    from app.evidence_storage import EvidenceStore
+    factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
+    token = uuid.uuid4().hex
+    class Provider:
+        identity = EmbeddingIdentity("worker-web-test", token, 512, "v1")
+        def segment_text(self, text): return [text]
+        def embed_texts(self, texts): return [[1.0] + [0.0] * 511 for _ in texts]
+    provider = Provider()
+    image = tmp_path / "image.png"; Image.new("RGB", (4, 4), "blue").save(image)
+    digest = hashlib.sha256(image.read_bytes()).hexdigest()
+    with factory.begin() as session:
+        investigation = Investigation(owner_scope=token, claim="synthetic discovered evidence", timezone="UTC", status="running")
+        session.add(investigation); session.flush(); investigation_id = investigation.id
+        session.add(Job(investigation_id=investigation_id, state="running", lease_token=token, lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=2), attempt=1))
+        session.add(UploadedAsset(investigation_id=investigation_id, storage_key="image.png", sha256=digest, media_type="image/png", byte_size=image.stat().st_size))
+        source = EvidenceSource(source_identity=token, source_url="https://example.test/" + token, title="discovered", content_hash=digest, visibility="private", owner_scope=token)
+        session.add(source); session.flush(); source_id = source.id
+        session.add(EvidencePassage(source_id=source.id, position=0, text="synthetic discovered evidence", content_hash=digest, chunking_version="test"))
+    try:
+        discovery = lambda *args: DiscoveryResult((source_id,), 0, 0)
+        runner = DefaultRunner(factory, provider, str(tmp_path), discovery, EvidenceStore(str(tmp_path / "evidence")))
+        report, error = runner.run(investigation_id, token)
+        assert report is None and error["code"] == "pipeline_not_implemented"
+        with factory() as session:
+            artifact = session.execute(select(EvidenceArtifact).where(EvidenceArtifact.investigation_id == investigation_id, EvidenceArtifact.kind == "web_retrieval")).scalar_one()
+            assert artifact.payload["candidates"][0]["source_id"] == str(source_id)
+            outcome = session.execute(select(EvidenceArtifact).where(EvidenceArtifact.investigation_id == investigation_id, EvidenceArtifact.kind == "web_discovery")).scalar_one()
+            assert outcome.payload == {"accepted": 1, "rejected": 0, "unchanged": 0}
+        empty_discovery = lambda *args: DiscoveryResult((), 2, 0)
+        DefaultRunner(factory, provider, str(tmp_path), empty_discovery, EvidenceStore(str(tmp_path / "evidence"))).run(investigation_id, token)
+        with factory() as session:
+            outcomes = session.execute(select(EvidenceArtifact).where(EvidenceArtifact.investigation_id == investigation_id, EvidenceArtifact.kind == "web_discovery")).scalars().all()
+            assert any(item.payload == {"accepted": 0, "rejected": 2, "unchanged": 0} for item in outcomes)
+    finally:
+        with factory.begin() as session:
+            session.execute(delete(Investigation).where(Investigation.id == investigation_id))
+            session.execute(delete(EvidenceSource).where(EvidenceSource.id == source_id))
+            session.execute(delete(EmbeddingCache).where(EmbeddingCache.revision == token))
+
+
+def test_worker_records_provider_unavailable_without_sensitive_details(tmp_path):
+    from app.web_discovery import DiscoveryUnavailable
+    factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
+    token = uuid.uuid4().hex
+    class Provider:
+        identity = EmbeddingIdentity("worker-test", token, 512, "v1")
+        def segment_text(self, text): return [text]
+        def embed_texts(self, texts): return [[1.0] + [0.0] * 511]
+    image = tmp_path / "image.png"; Image.new("RGB", (4, 4), "blue").save(image)
+    with factory.begin() as session:
+        investigation = Investigation(owner_scope=token, claim="private synthetic claim", timezone="UTC", status="running")
+        session.add(investigation); session.flush(); investigation_id = investigation.id
+        session.add(Job(investigation_id=investigation_id, state="running", lease_token=token, lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=2), attempt=1))
+        session.add(UploadedAsset(investigation_id=investigation_id, storage_key="image.png", sha256=hashlib.sha256(image.read_bytes()).hexdigest(), media_type="image/png", byte_size=image.stat().st_size))
+    def fail(*args): raise DiscoveryUnavailable("sensitive provider detail")
+    try:
+        report, error = DefaultRunner(factory, Provider(), str(tmp_path), fail).run(investigation_id, token)
+        assert report is None and error["code"] == "pipeline_not_implemented"
+        with factory() as session:
+            outcome = session.execute(select(EvidenceArtifact).where(EvidenceArtifact.investigation_id == investigation_id, EvidenceArtifact.kind == "web_discovery")).scalar_one()
+            assert outcome.payload == {"status": "provider_unavailable"}
+    finally:
+        with factory.begin() as session:
+            session.execute(delete(Investigation).where(Investigation.id == investigation_id))
+
+
+def test_worker_discovers_ingests_and_retrieves_synthetic_source(tmp_path):
+    from app.discovery_service import discover_and_ingest
+    from app.evidence_storage import EvidenceStore
+    from app.safe_fetch import FetchedSource
+    from app.web_discovery import DiscoveryLead
+    factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
+    token = uuid.uuid4().hex
+    class Provider:
+        identity = EmbeddingIdentity("web-end-to-end", token, 512, "v1")
+        def segment_text(self, text): return [text]
+        def embed_texts(self, texts): return [[1.0] + [0.0] * 511 for _ in texts]
+    class Search:
+        def search(self, query, *, limit): return [DiscoveryLead("https://example.test/" + token, "Synthetic web source", "ignored snippet")]
+    provider = Provider()
+    store = EvidenceStore(str(tmp_path / "evidence"))
+    image = tmp_path / "image.png"; Image.new("RGB", (4, 4), "blue").save(image)
+    digest = hashlib.sha256(image.read_bytes()).hexdigest()
+    with factory.begin() as session:
+        investigation = Investigation(owner_scope=token, claim="synthetic web evidence", timezone="UTC", status="running")
+        session.add(investigation); session.flush(); investigation_id = investigation.id
+        session.add(Job(investigation_id=investigation_id, state="running", lease_token=token, lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=2), attempt=1))
+        session.add(UploadedAsset(investigation_id=investigation_id, storage_key="image.png", sha256=digest, media_type="image/png", byte_size=image.stat().st_size))
+    def discovery(query, owner, investigation_id, lease_token):
+        return discover_and_ingest(query, owner_scope=owner, search_provider=Search(), factory=factory, store=store, lease=(investigation_id, lease_token), fetch=lambda url: FetchedSource(url, "text/html", b"<p>synthetic web evidence</p>"))
+    try:
+        report, error = DefaultRunner(factory, provider, str(tmp_path), discovery, store).run(investigation_id, token)
+        assert report is None and error["code"] == "pipeline_not_implemented"
+        with factory() as session:
+            source = session.execute(select(EvidenceSource).where(EvidenceSource.owner_scope == token)).scalar_one()
+            assert source.visibility == "private"
+            assert store.read(source.provenance["article_storage_key"]) == b"<p>synthetic web evidence</p>"
+            artifact = session.execute(select(EvidenceArtifact).where(EvidenceArtifact.investigation_id == investigation_id, EvidenceArtifact.kind == "web_retrieval")).scalar_one()
+            assert any(candidate["source_id"] == str(source.id) for candidate in artifact.payload["candidates"])
+    finally:
+        with factory.begin() as session:
+            session.execute(delete(Investigation).where(Investigation.id == investigation_id))
+            session.execute(delete(EvidenceSource).where(EvidenceSource.owner_scope == token))
+            session.execute(delete(EmbeddingCache).where(EmbeddingCache.revision == token))

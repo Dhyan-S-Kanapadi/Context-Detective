@@ -1,0 +1,39 @@
+import math
+
+import pytest
+
+from app.embeddings import ClipProvider, EmbeddingIdentity, segment_text, validate_vector
+
+
+def test_vector_validation_normalizes_and_rejects_invalid_values():
+    assert validate_vector([3, 4], 2) == [0.6, 0.8]
+    for vector in ([1], [0, 0], [float("nan"), 1], [float("inf"), 1]):
+        with pytest.raises(ValueError):
+            validate_vector(vector, 2)
+
+
+def test_segments_preserve_all_words_without_truncation():
+    text = " ".join(f"word{i}" for i in range(10))
+    segments = segment_text(text, 5)
+    assert segments == ["word0 word1 word2", "word3 word4 word5", "word6 word7 word8", "word9"]
+    assert " ".join(segments) == text
+
+
+def test_cache_identity_varies_by_compatible_model_space():
+    first = EmbeddingIdentity("model-a", "r1", 512, "v1")
+    assert first.cache_key("a" * 64, "text") != EmbeddingIdentity("model-a", "r2", 512, "v1").cache_key("a" * 64, "text")
+    assert first.cache_key("a" * 64, "text") != first.cache_key("a" * 64, "image")
+
+
+def test_clip_segments_use_token_offsets_and_preserve_text():
+    class CharacterTokenizer:
+        is_fast = True
+        def num_special_tokens_to_add(self, pair=False): return 2
+        def __call__(self, text, add_special_tokens, **kwargs):
+            if kwargs.get("return_offsets_mapping"):
+                return {"offset_mapping": [(i, i + 1) for i in range(len(text))]}
+            return {"input_ids": list(range(len(text) + (2 if add_special_tokens else 0)))}
+    provider = ClipProvider.__new__(ClipProvider)
+    provider.tokenizer = CharacterTokenizer()
+    provider.text_token_limit = 5
+    assert provider.segment_text("ab cd!xyz") == ["ab ", "cd!", "xyz"]

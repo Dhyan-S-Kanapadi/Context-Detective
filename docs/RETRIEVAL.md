@@ -1,0 +1,39 @@
+# Stored evidence retrieval
+
+`app.retrieval.retrieve_evidence` accepts a database session, trusted owner
+scope, exact embedding identity, normalized query vector (normalized by the
+service), optional query text, and a limit from 1 to 50. It returns visible
+passages and images with source provenance and reciprocal-rank-fusion scores.
+Public evidence is visible to everyone; private evidence is visible only to its
+matching owner. The caller must establish the trusted owner scope.
+
+PostgreSQL full-text search ranks passage text; pgvector cosine distance ranks
+compatible text and image embeddings. Each stream contributes reciprocal rank
+`1 / (60 + rank)`. Matching requires exact model, revision, preprocessing
+version, and dimension. Segment hits are deduplicated by evidence record.
+
+This is an internal service, not a verification verdict. Set
+`CONTEXT_DETECTIVE_STORED_RETRIEVAL_ENABLED=true` for the worker only after
+installing the embeddings extra and configuring its upload directory and model
+cache. The opt-in worker saves candidate IDs internally and still reports
+`pipeline_not_implemented`. For a long claim it embeds all CLIP segments in
+batches of up to 16 and averages their normalized vectors; averaging can obscure
+details, so the artifact records this limitation. No model is loaded by default.
+
+The PostgreSQL synthetic sanity evaluation contains three manually constructed
+orthogonal-vector queries and achieved recall@1 of 3/3. It is not a real-world
+quality benchmark. A real-CLIP synthetic worker smoke test embedded a text and
+image, persisted them in PostgreSQL, retrieved both candidates for a leased
+investigation, and ended with `pipeline_not_implemented` and no verdict. Run
+`python tests/retrieval_worker_clip_smoke.py` with `POSTGRES_TEST_DATABASE_URL`
+pointing at an isolated migrated test database and optionally
+`CLIP_TEST_MODEL_CACHE` pointing at the pinned model cache. It cleans up its
+source and investigation but retains potentially shared cache rows.
+An additional PostgreSQL synthetic case uses overlapping flood descriptions,
+different event dates, and another owner's matching private evidence. On
+2026-12-24 the desired visible source ranked 1 of 3 returned results, with zero
+private-source leaks. These handcrafted vectors and labels test wiring and
+filtering only; they do not measure real-world retrieval quality.
+There is no approximate index. Candidate
+limits are bounded, so a source with many segments can reduce result diversity.
+Similarity does not establish factual support.

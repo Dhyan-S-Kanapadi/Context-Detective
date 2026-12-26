@@ -1,0 +1,27 @@
+import io
+import json
+
+import pytest
+
+from app.web_discovery import DiscoveryUnavailable, TavilySearch
+
+
+def test_search_sends_bounded_request_and_returns_untrusted_leads():
+    requests = []
+    def opener(request, timeout):
+        requests.append((request, timeout))
+        return io.BytesIO(json.dumps({"results": [{"url": "https://example.test/a", "title": "Title", "content": "Snippet"}, {"url": "file:///secret", "title": "bad", "content": "x"}]}).encode())
+    leads = TavilySearch("test-key", opener=opener).search("original claim", limit=2)
+    assert len(leads) == 1 and leads[0].url == "https://example.test/a"
+    assert json.loads(requests[0][0].data)["query"] == "original claim"
+    assert requests[0][1] == 10
+
+
+def test_search_rejects_invalid_input_and_hides_provider_errors():
+    def opener(*args, **kwargs):
+        raise RuntimeError("secret provider detail")
+    provider = TavilySearch("test-key", opener=opener)
+    with pytest.raises(ValueError): provider.search("", limit=5)
+    with pytest.raises(DiscoveryUnavailable, match="provider unavailable") as exc:
+        provider.search("claim")
+    assert "secret" not in str(exc.value)

@@ -1,0 +1,137 @@
+import hashlib
+import os
+import uuid
+
+import pytest
+from sqlalchemy import create_engine, delete, select
+from sqlalchemy.orm import sessionmaker
+
+from app.evidence_storage import EvidenceStore
+from app.models import EvidencePassage, EvidenceSource
+from app.safe_fetch import FetchedSource
+from app.web_ingestion import ingest_web_source
+
+DATABASE_URL = os.getenv("POSTGRES_TEST_DATABASE_URL")
+pytestmark = pytest.mark.skipif(not DATABASE_URL, reason="PostgreSQL test URL required")
+
+
+def test_web_ingestion_preserves_original_and_reimports_idempotently(tmp_path):
+    factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
+    token = uuid.uuid4().hex
+    url = f"https://example.test/{token}"
+    source = FetchedSource(url, "text/html", b"<article><p>Synthetic source text.</p></article>")
+    store = EvidenceStore(str(tmp_path / "storage"))
+    try:
+        source_id, action = ingest_web_source(factory, store, source, title="Synthetic", visibility="private", owner_scope=token)
+        assert action == "created"
+        files = list((store.root / "original").rglob("*"))
+        assert ingest_web_source(factory, store, source, title="Synthetic", visibility="private", owner_scope=token) == (source_id, "unchanged")
+        assert files == list((store.root / "original").rglob("*"))
+        with factory() as session:
+            row = session.get(EvidenceSource, source_id)
+            assert store.read(row.provenance["article_storage_key"]) == source.body
+            assert row.provenance["article_sha256"] == hashlib.sha256(source.body).hexdigest()
+            assert session.execute(select(EvidencePassage).where(EvidencePassage.source_id == source_id)).scalar_one().text == "Synthetic source text."
+        changed = FetchedSource(url, "text/html", b"<article>Updated synthetic source.</article>")
+        assert ingest_web_source(factory, store, changed, title="Synthetic", visibility="private", owner_scope=token) == (source_id, "updated")
+        with factory() as session:
+            assert session.execute(select(EvidencePassage).where(EvidencePassage.source_id == source_id)).scalar_one().text == "Updated synthetic source."
+    finally:
+        with factory.begin() as session:
+            session.execute(delete(EvidenceSource).where(EvidenceSource.owner_scope == token))
+
+
+def test_web_ingestion_requires_private_owner(tmp_path):
+    with pytest.raises(ValueError, match="owner"):
+        ingest_web_source(None, EvidenceStore(str(tmp_path / "storage")), FetchedSource("https://example.test", "text/plain", b"text"), title="test", visibility="private", owner_scope=None)
+
+
+def test_database_failure_removes_only_new_original(tmp_path, monkeypatch):
+    import app.web_ingestion as web_ingestion
+    from sqlalchemy.exc import IntegrityError
+    from app.evidence_repository import create_source_with_records
+
+    factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
+    owner = uuid.uuid4().hex
+    store = EvidenceStore(str(tmp_path / "storage"))
+    existing, digest, _ = store.stage_bytes(b"existing")
+    existing_key = store.finalize(existing, digest)
+    def duplicate_passages(session, item, passages):
+        return create_source_with_records(session, item, [passages[0], passages[0]])
+    monkeypatch.setattr(web_ingestion, "create_source_with_records", duplicate_passages)
+    with pytest.raises(IntegrityError):
+        ingest_web_source(factory, store, FetchedSource("https://example.test/" + owner, "text/plain", b"synthetic"), title="test", visibility="private", owner_scope=owner)
+    assert store.read(existing_key) == b"existing"
+    assert [p for p in (store.root / "original").rglob("*") if p.is_file()] == [store.root / existing_key]
+    with factory() as session:
+        assert session.execute(select(EvidenceSource).where(EvidenceSource.owner_scope == owner)).scalar_one_or_none() is None
+
+
+def test_discovery_service_persists_private_source(tmp_path):
+    from app.discovery_service import discover_and_ingest
+    from app.web_discovery import DiscoveryLead
+    factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
+    owner = uuid.uuid4().hex
+    url = f"https://example.test/{owner}"
+    class Provider:
+        def search(self, query, *, limit): return [DiscoveryLead(url, "Synthetic", "untrusted snippet")]
+    try:
+        result = discover_and_ingest("synthetic query", owner_scope=owner, search_provider=Provider(), factory=factory, store=EvidenceStore(str(tmp_path / "storage")), fetch=lambda address: FetchedSource(address, "text/plain", b"Synthetic evidence text."))
+        assert len(result.source_ids) == 1 and result.rejected == 0
+        with factory() as session:
+            source = session.get(EvidenceSource, result.source_ids[0])
+            assert source.visibility == "private" and source.owner_scope == owner
+            assert session.execute(select(EvidencePassage).where(EvidencePassage.source_id == source.id)).scalar_one().text == "Synthetic evidence text."
+    finally:
+        with factory.begin() as session:
+            session.execute(delete(EvidenceSource).where(EvidenceSource.owner_scope == owner))
+
+
+def test_expired_lease_cannot_ingest(tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from app.models import Investigation, Job
+    from app.web_ingestion import LeaseExpired
+    factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
+    owner = uuid.uuid4().hex
+    with factory.begin() as session:
+        investigation = Investigation(owner_scope=owner, claim="synthetic", timezone="UTC", status="running")
+        session.add(investigation); session.flush(); investigation_id = investigation.id
+        session.add(Job(investigation_id=investigation_id, state="running", attempt=1, lease_token=owner, lease_expires_at=datetime.now(timezone.utc) - timedelta(seconds=1)))
+    try:
+        store = EvidenceStore(str(tmp_path / "storage"))
+        with pytest.raises(LeaseExpired):
+            ingest_web_source(factory, store, FetchedSource("https://example.test/" + owner, "text/plain", b"synthetic"), title="test", visibility="private", owner_scope=owner, lease=(investigation_id, owner))
+        assert not (store.root / "original").exists()
+    finally:
+        with factory.begin() as session:
+            session.execute(delete(Investigation).where(Investigation.id == investigation_id))
+
+
+def test_lease_expiring_after_staging_rolls_back_and_cleans_file(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    import app.web_ingestion as module
+    from app.models import Investigation, Job
+    factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
+    owner = uuid.uuid4().hex
+    now = datetime.now(timezone.utc)
+    class Clock:
+        calls = 0
+        @classmethod
+        def now(cls, tz):
+            cls.calls += 1
+            return now if cls.calls == 1 else now + timedelta(minutes=5)
+    with factory.begin() as session:
+        investigation = Investigation(owner_scope=owner, claim="synthetic", timezone="UTC", status="running")
+        session.add(investigation); session.flush(); investigation_id = investigation.id
+        session.add(Job(investigation_id=investigation_id, state="running", attempt=1, lease_token=owner, lease_expires_at=now + timedelta(minutes=1)))
+    try:
+        store = EvidenceStore(str(tmp_path / "storage"))
+        monkeypatch.setattr(module, "datetime", Clock)
+        with pytest.raises(module.LeaseExpired, match="before persistence"):
+            ingest_web_source(factory, store, FetchedSource("https://example.test/" + owner, "text/plain", b"synthetic"), title="test", visibility="private", owner_scope=owner, lease=(investigation_id, owner))
+        assert not [p for p in (store.root / "original").rglob("*") if p.is_file()]
+        with factory() as session:
+            assert session.execute(select(EvidenceSource).where(EvidenceSource.owner_scope == owner)).scalar_one_or_none() is None
+    finally:
+        with factory.begin() as session:
+            session.execute(delete(Investigation).where(Investigation.id == investigation_id))

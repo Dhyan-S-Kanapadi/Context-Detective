@@ -1,15 +1,89 @@
 """Durable PostgreSQL job worker; runners never fabricate verification output."""
 import secrets
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
-from .models import Investigation, Job
+from .models import EvidenceArtifact, Investigation, Job, UploadedAsset
 
 
 class DefaultRunner:
-    def run(self, investigation_id):
+    def __init__(self, factory=None, provider=None, upload_directory=None, discovery=None, evidence_store=None):
+        self.factory = factory
+        self.provider = provider
+        self.upload_directory = upload_directory
+        self.discovery = discovery
+        self.evidence_store = evidence_store
+
+    def run(self, investigation_id, lease_token=None):
+        if self.factory and self.provider and self.upload_directory and lease_token:
+            self._prepare_and_retrieve(investigation_id, lease_token)
         return None, {"code": "pipeline_not_implemented", "message": "Processing is not available yet."}
+
+    def _prepare_and_retrieve(self, investigation_id, lease_token):
+        from .embeddings import validate_vector
+        from .preparation import prepare_claim
+        from .retrieval import retrieve_evidence
+
+        with self.factory() as session:
+            job = session.get(Job, investigation_id)
+            investigation = session.get(Investigation, investigation_id)
+            asset = session.execute(select(UploadedAsset).where(UploadedAsset.investigation_id == investigation_id)).scalar_one_or_none()
+            if not job or job.state != "running" or job.lease_token != lease_token or not job.lease_expires_at or job.lease_expires_at <= datetime.now(timezone.utc) or not investigation or not asset:
+                return
+            root = Path(self.upload_directory).resolve()
+            image_path = (root / asset.storage_key).resolve()
+            if root not in image_path.parents or not image_path.is_file():
+                raise ValueError("uploaded image storage reference is invalid")
+            owner, claim, timezone_name, created_at, sha = investigation.owner_scope, investigation.claim, investigation.timezone, investigation.created_at, asset.sha256
+        prepared = prepare_claim(claim, str(image_path), sha, created_at, timezone_name)
+        segments = self.provider.segment_text(prepared.claim.normalized_claim)
+        vectors = []
+        for start in range(0, len(segments), 16):
+            batch = segments[start:start + 16]
+            encoded = self.provider.embed_texts(batch)
+            if len(encoded) != len(batch):
+                raise ValueError("embedding provider returned an incomplete batch")
+            vectors.extend(validate_vector(row, self.provider.identity.dimension) for row in encoded)
+        if not vectors:
+            raise ValueError("claim contains no embedding segments")
+        vector = validate_vector([sum(row[index] for row in vectors) for index in range(self.provider.identity.dimension)], self.provider.identity.dimension)
+        with self.factory.begin() as session:
+            job = session.execute(select(Job).where(Job.investigation_id == investigation_id).with_for_update()).scalar_one_or_none()
+            if not job or job.state != "running" or job.lease_token != lease_token or not job.lease_expires_at or job.lease_expires_at <= datetime.now(timezone.utc):
+                return
+            hits = retrieve_evidence(session, owner_scope=owner, identity=self.provider.identity, query_vector=vector, query_text=prepared.claim.normalized_claim)
+            session.add(EvidenceArtifact(investigation_id=investigation_id, kind="stored_retrieval", payload={"candidates": [{"source_id": str(hit.source_id), "passage_id": str(hit.passage_id) if hit.passage_id else None, "image_id": str(hit.image_id) if hit.image_id else None, "score": hit.score} for hit in hits], "limitations": ["Similarity is not verification.", "Long-claim segment vectors are averaged."] if len(segments) > 1 else ["Similarity is not verification."]}))
+        if self.discovery is not None:
+            from .web_discovery import DiscoveryUnavailable
+            try:
+                discovered = self.discovery(prepared.claim.original_claim, owner, investigation_id, lease_token)
+            except DiscoveryUnavailable:
+                with self.factory.begin() as session:
+                    job = session.execute(select(Job).where(Job.investigation_id == investigation_id).with_for_update()).scalar_one_or_none()
+                    if job and job.state == "running" and job.lease_token == lease_token and job.lease_expires_at and job.lease_expires_at > datetime.now(timezone.utc):
+                        session.add(EvidenceArtifact(investigation_id=investigation_id, kind="web_discovery", payload={"status": "provider_unavailable"}))
+                return
+            if discovered is not None:
+                with self.factory.begin() as session:
+                    job = session.execute(select(Job).where(Job.investigation_id == investigation_id).with_for_update()).scalar_one_or_none()
+                    if not job or job.state != "running" or job.lease_token != lease_token or not job.lease_expires_at or job.lease_expires_at <= datetime.now(timezone.utc):
+                        return
+                    session.add(EvidenceArtifact(investigation_id=investigation_id, kind="web_discovery", payload={"accepted": len(discovered.source_ids), "rejected": discovered.rejected, "unchanged": discovered.unchanged}))
+            if discovered and discovered.source_ids and self.evidence_store:
+                from .embeddings import embed_source
+                from .models import EvidenceSource
+                with self.factory() as session:
+                    identities = session.execute(select(EvidenceSource.source_identity).where(EvidenceSource.id.in_(discovered.source_ids), EvidenceSource.visibility == "private", EvidenceSource.owner_scope == owner)).scalars().all()
+                for identity in identities:
+                    embed_source(self.factory, self.provider, self.evidence_store, identity, "private", owner, lease=(investigation_id, lease_token))
+                with self.factory.begin() as session:
+                    job = session.execute(select(Job).where(Job.investigation_id == investigation_id).with_for_update()).scalar_one_or_none()
+                    if not job or job.state != "running" or job.lease_token != lease_token or not job.lease_expires_at or job.lease_expires_at <= datetime.now(timezone.utc):
+                        return
+                    refreshed = retrieve_evidence(session, owner_scope=owner, identity=self.provider.identity, query_vector=vector, query_text=prepared.claim.normalized_claim)
+                    session.add(EvidenceArtifact(investigation_id=investigation_id, kind="web_retrieval", payload={"candidates": [{"source_id": str(hit.source_id), "passage_id": str(hit.passage_id) if hit.passage_id else None, "image_id": str(hit.image_id) if hit.image_id else None, "score": hit.score} for hit in refreshed if hit.source_id in discovered.source_ids], "limitations": ["Web sources are untrusted; similarity is not verification."]}))
 
 
 def claim_job(session, lease_seconds: int = 60, max_attempts: int = 3):
@@ -27,9 +101,20 @@ def claim_job(session, lease_seconds: int = 60, max_attempts: int = 3):
     return job.investigation_id, job.lease_token, job.attempt
 
 
+def renew_job_lease(session, investigation_id, token: str, lease_seconds: int = 60) -> bool:
+    """Extend only a currently valid lease held by this worker."""
+    if not 1 <= lease_seconds <= 300:
+        raise ValueError("lease duration must be between 1 and 300 seconds")
+    now = func.clock_timestamp()
+    result = session.execute(update(Job).where(Job.investigation_id == investigation_id, Job.state == "running", Job.lease_token == token, Job.lease_expires_at > now).values(lease_expires_at=now + timedelta(seconds=lease_seconds)).returning(Job.investigation_id))
+    renewed = result.scalar_one_or_none() is not None
+    session.commit()
+    return renewed
+
+
 def finish_job(session, investigation_id, token: str, report, error) -> bool:
-    job = session.get(Job, investigation_id)
-    if job is None or job.lease_token != token:
+    job = session.execute(select(Job).where(Job.investigation_id == investigation_id).with_for_update()).scalar_one_or_none()
+    if job is None or job.state != "running" or job.lease_token != token or not job.lease_expires_at or job.lease_expires_at <= datetime.now(timezone.utc):
         return False
     investigation = session.get(Investigation, investigation_id)
     job.state, job.lease_token, job.lease_expires_at = "finished", None, None

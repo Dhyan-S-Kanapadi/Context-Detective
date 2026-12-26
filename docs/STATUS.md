@@ -59,6 +59,7 @@
 - On 2026-12-26 the opt-in image-query worker path passed a real CPU CLIP smoke using the cached pinned model and isolated PostgreSQL with model downloads disabled: two evidence embeddings were created, the synthetic source and image candidate were retrieved, and the worker returned `pipeline_not_implemented` with no verdict. This verifies the new model integration, not retrieval quality or live provider behavior.
 - A PostgreSQL image-discovery test confirmed that owner mismatch and an expired lease prevent a provider call, and that a lease expiring during search prevents subsequent source fetches. The focused discovery/ingestion suite passed 24 tests; provider calls were injected, not live.
 - A local text-retrieval evaluation CLI now accepts bounded labeled cases and reports aggregate macro recall@k and MRR@k without passing expected IDs to retrieval. It uses cached CLIP weights in offline mode. The evaluation/retrieval/worker suite passed 24 tests, including a synthetic-provider PostgreSQL CLI test; the full API suite passed 134 tests with 2 deprecation warnings. No representative labeled dataset or real-world score is available yet; image-query quality is not evaluated by this CLI.
+- The evaluation harness passed an offline real-CLIP and PostgreSQL smoke on one temporary synthetic case (recall@10 1.0, MRR@10 1.0). This is a wiring check, not a retrieval-quality benchmark.
 
 ## Limitations and next step
 

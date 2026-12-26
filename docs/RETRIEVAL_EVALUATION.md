@@ -44,3 +44,7 @@ score reflects those configuration differences too.
 
 The CLI has synthetic unit and PostgreSQL integration tests. No representative
 labeled dataset or real-world retrieval score is supplied by this repository.
+On 2026-12-26 a temporary one-case synthetic smoke using real cached CLIP and
+isolated PostgreSQL returned recall@10 = 1.0 and MRR@10 = 1.0. It verifies the
+evaluation wiring only and is not a real-world quality benchmark. The smoke
+reuses the real provider already loaded by `tests/retrieval_worker_clip_smoke.py`.

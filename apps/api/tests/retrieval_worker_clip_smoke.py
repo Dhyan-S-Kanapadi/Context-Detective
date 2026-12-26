@@ -1,5 +1,8 @@
 """Opt-in real CLIP, PostgreSQL and durable-worker retrieval smoke test."""
 import hashlib
+import contextlib
+import io
+import json
 import os
 import tempfile
 import uuid
@@ -54,6 +57,26 @@ def main():
                 investigation = session.get(Investigation, investigation_id)
                 assert investigation.report is None and investigation.error["code"] == "pipeline_not_implemented"
                 print(f"real CLIP worker smoke: created={embedding_result['created']}; source and image-query match found; candidates={len(artifact.payload['candidates'])}; status={investigation.status}; verdict=none")
+            from app import retrieval_eval
+            case_file = root / "synthetic-evaluation.json"
+            case_file.write_text(json.dumps([{"query": text, "owner_scope": token, "expected_source_ids": [str(source_id)]}]), encoding="utf-8")
+            original_provider = retrieval_eval.ClipProvider
+            original_database_url = os.environ.get("DATABASE_URL")
+            output = io.StringIO()
+            try:
+                retrieval_eval.ClipProvider = lambda cache_folder: provider
+                os.environ["DATABASE_URL"] = os.environ["POSTGRES_TEST_DATABASE_URL"]
+                with contextlib.redirect_stdout(output):
+                    assert retrieval_eval.main(["--dataset", str(case_file), "--model-cache", os.environ.get("CLIP_TEST_MODEL_CACHE", ".")]) == 0
+                metrics = json.loads(output.getvalue())
+                assert metrics["cases"] == 1 and metrics["macro_recall_at_k"] == 1.0 and metrics["mrr_at_k"] == 1.0
+                print("real CLIP synthetic evaluation smoke: cases=1; recall=1.0; mrr=1.0; not a quality benchmark")
+            finally:
+                retrieval_eval.ClipProvider = original_provider
+                if original_database_url is None:
+                    os.environ.pop("DATABASE_URL", None)
+                else:
+                    os.environ["DATABASE_URL"] = original_database_url
         finally:
             with factory.begin() as session:
                 if investigation_id is not None:

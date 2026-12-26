@@ -57,6 +57,7 @@
 - The worker can optionally embed its uploaded image locally and fuse image-query passage and image matches with text and lexical results. This defaults off, uses the existing model identity and visibility filtering, and does not perform external image search or produce a verdict. The isolated PostgreSQL retrieval/worker/configuration suite passed 19 tests using an injected provider; the full API suite then passed 124 tests with 2 deprecation warnings. Retrieval quality remains unevaluated.
 - A handcrafted three-image PostgreSQL test confirmed that image-query fusion changes ranking and can tie strong first-place matches from different streams; the focused retrieval/worker/configuration suite passed 20 tests. This is a wiring test, not a retrieval-quality benchmark.
 - On 2026-12-26 the opt-in image-query worker path passed a real CPU CLIP smoke using the cached pinned model and isolated PostgreSQL with model downloads disabled: two evidence embeddings were created, the synthetic source and image candidate were retrieved, and the worker returned `pipeline_not_implemented` with no verdict. This verifies the new model integration, not retrieval quality or live provider behavior.
+- A PostgreSQL image-discovery test confirmed that owner mismatch and an expired lease prevent a provider call, and that a lease expiring during search prevents subsequent source fetches. The focused discovery/ingestion suite passed 24 tests; provider calls were injected, not live.
 
 ## Limitations and next step
 

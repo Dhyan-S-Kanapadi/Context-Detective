@@ -240,6 +240,42 @@ def test_discovery_checks_owner_and_lease_before_network_calls(tmp_path):
             session.execute(delete(Investigation).where(Investigation.id == investigation_id))
 
 
+def test_public_image_discovery_checks_owner_and_lease_before_network_calls(tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from app.discovery_service import discover_public_image_and_ingest
+    from app.models import Investigation, Job
+    from app.web_discovery import DiscoveryLead
+    from app.web_ingestion import LeaseExpired
+    factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
+    owner = uuid.uuid4().hex
+    calls = []
+    with factory.begin() as session:
+        investigation = Investigation(owner_scope=owner, claim="synthetic", timezone="UTC", status="running")
+        session.add(investigation); session.flush(); investigation_id = investigation.id
+        session.add(Job(investigation_id=investigation_id, state="running", attempt=1, lease_token=owner, lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=1)))
+    class Provider:
+        def search_public_image(self, image_url, *, limit):
+            calls.append("search")
+            with factory.begin() as session:
+                session.get(Job, investigation_id).lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+            return [DiscoveryLead("https://example.test/a", "Synthetic", "", "serpapi_lens")]
+    kwargs = {"image_provider": Provider(), "factory": factory, "store": EvidenceStore(str(tmp_path / "storage")),
+              "lease": (investigation_id, owner), "fetch": lambda _: calls.append("fetch")}
+    try:
+        with pytest.raises(LeaseExpired):
+            discover_public_image_and_ingest("https://example.test/public.png", owner_scope="another-owner", **kwargs)
+        assert calls == []
+        with pytest.raises(LeaseExpired):
+            discover_public_image_and_ingest("https://example.test/public.png", owner_scope=owner, **kwargs)
+        assert calls == ["search"]
+        with pytest.raises(LeaseExpired):
+            discover_public_image_and_ingest("https://example.test/public.png", owner_scope=owner, **kwargs)
+        assert calls == ["search"]
+    finally:
+        with factory.begin() as session:
+            session.execute(delete(Investigation).where(Investigation.id == investigation_id))
+
+
 def test_concurrent_web_ingestion_reuses_same_source_and_file(tmp_path):
     factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
     owner = uuid.uuid4().hex

@@ -52,8 +52,12 @@ class TavilySearch:
             url, title, snippet = item.get("url"), item.get("title"), item.get("content", "")
             if not all(isinstance(value, str) for value in (url, title, snippet)):
                 continue
-            parsed = urlsplit(url)
-            if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or url in seen:
+            try:
+                parsed = urlsplit(url)
+                valid = parsed.scheme in {"http", "https"} and parsed.hostname and not parsed.username and not parsed.password and parsed.port in (None, 80, 443)
+            except ValueError:
+                continue
+            if not valid or len(url) > 4096 or any(ord(char) < 32 or ord(char) == 127 for char in url) or url in seen:
                 continue
             seen.add(url)
             leads.append(DiscoveryLead(url=url, title=title[:500], snippet=snippet[:4000]))

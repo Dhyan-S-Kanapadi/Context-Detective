@@ -25,3 +25,10 @@ def test_search_rejects_invalid_input_and_hides_provider_errors():
     with pytest.raises(DiscoveryUnavailable, match="provider unavailable") as exc:
         provider.search("claim")
     assert "secret" not in str(exc.value)
+
+
+def test_search_skips_malformed_urls_without_crashing():
+    def opener(request, timeout):
+        return io.BytesIO(json.dumps({"results": [{"url": "https://[invalid", "title": "bad"}, {"url": "https://example.test:bad/", "title": "bad port"}, {"url": "https://example.test/good", "title": "good"}]}).encode())
+    leads = TavilySearch("test-key", opener=opener).search("claim", limit=3)
+    assert [lead.url for lead in leads] == ["https://example.test/good"]

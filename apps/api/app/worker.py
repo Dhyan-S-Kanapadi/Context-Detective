@@ -3,7 +3,7 @@ import secrets
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
 from .models import EvidenceArtifact, Investigation, Job, UploadedAsset
 
@@ -99,6 +99,17 @@ def claim_job(session, lease_seconds: int = 60, max_attempts: int = 3):
     investigation.status, investigation.stage = "running", "extracting"
     session.commit()
     return job.investigation_id, job.lease_token, job.attempt
+
+
+def renew_job_lease(session, investigation_id, token: str, lease_seconds: int = 60) -> bool:
+    """Extend only a currently valid lease held by this worker."""
+    if not 1 <= lease_seconds <= 300:
+        raise ValueError("lease duration must be between 1 and 300 seconds")
+    now = func.clock_timestamp()
+    result = session.execute(update(Job).where(Job.investigation_id == investigation_id, Job.state == "running", Job.lease_token == token, Job.lease_expires_at > now).values(lease_expires_at=now + timedelta(seconds=lease_seconds)).returning(Job.investigation_id))
+    renewed = result.scalar_one_or_none() is not None
+    session.commit()
+    return renewed
 
 
 def finish_job(session, investigation_id, token: str, report, error) -> bool:

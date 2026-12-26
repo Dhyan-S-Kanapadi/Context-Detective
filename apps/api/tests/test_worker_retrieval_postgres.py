@@ -10,10 +10,37 @@ from sqlalchemy.orm import sessionmaker
 
 from app.embeddings import EmbeddingIdentity, cache_or_link
 from app.models import EmbeddingCache, EvidenceArtifact, EvidencePassage, EvidenceSource, Investigation, Job, UploadedAsset
-from app.worker import DefaultRunner, finish_job
+from app.worker import DefaultRunner, finish_job, renew_job_lease
 
 DATABASE_URL = os.getenv("POSTGRES_TEST_DATABASE_URL")
 pytestmark = pytest.mark.skipif(not DATABASE_URL, reason="PostgreSQL test URL required")
+
+
+def test_lease_renewal_rejects_wrong_expired_and_finished_jobs():
+    factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
+    token = uuid.uuid4().hex
+    with factory.begin() as session:
+        investigation = Investigation(owner_scope=token, claim="synthetic", timezone="UTC", status="running")
+        session.add(investigation); session.flush(); investigation_id = investigation.id
+        session.add(Job(investigation_id=investigation_id, state="running", lease_token=token, lease_expires_at=datetime.now(timezone.utc) + timedelta(seconds=10), attempt=1))
+    try:
+        with factory() as session:
+            assert not renew_job_lease(session, investigation_id, "wrong")
+            assert renew_job_lease(session, investigation_id, token, 120)
+        with factory.begin() as session:
+            job = session.get(Job, investigation_id)
+            assert job.lease_expires_at > datetime.now(timezone.utc) + timedelta(seconds=60)
+            job.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        with factory() as session:
+            assert not renew_job_lease(session, investigation_id, token)
+        with factory.begin() as session:
+            job = session.get(Job, investigation_id)
+            job.state = "finished"; job.lease_expires_at = datetime.now(timezone.utc) + timedelta(minutes=1)
+        with factory() as session:
+            assert not renew_job_lease(session, investigation_id, token)
+    finally:
+        with factory.begin() as session:
+            session.execute(delete(Investigation).where(Investigation.id == investigation_id))
 
 
 def test_worker_stores_scoped_retrieval_but_no_verdict(tmp_path):

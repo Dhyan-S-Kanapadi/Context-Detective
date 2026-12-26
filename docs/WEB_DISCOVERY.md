@@ -21,6 +21,8 @@ are untrusted and do not establish a verdict. New sources are embedded locally
 and matching results are recorded in a separate internal `web_retrieval`
 artifact after a lease check. Candidate limits can exclude a discovered source;
 the previous stored-retrieval artifact remains unchanged.
+The worker renews the job lease every 15 seconds while processing. If renewal
+fails, later writes still require a valid lease and cannot complete an expired job.
 The internal `web_discovery` artifact records accepted, rejected and unchanged
 counts, including zero accepted results. It does not include provider snippets,
 URLs, credentials or claim text. A provider failure is recorded as

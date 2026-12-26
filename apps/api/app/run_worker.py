@@ -1,8 +1,9 @@
 import os
 import logging
 import time
+import threading
 from .db import session_factory
-from .worker import DefaultRunner, claim_job, finish_job
+from .worker import DefaultRunner, claim_job, finish_job, renew_job_lease
 
 
 def validate_worker_configuration(env):
@@ -45,11 +46,27 @@ def main():
             time.sleep(float(os.getenv("CONTEXT_DETECTIVE_WORKER_POLL_SECONDS", "2")))
             continue
         investigation_id, token, _ = claimed
+        stop_heartbeat = threading.Event()
+        def heartbeat(job_id=investigation_id, lease_token=token, stop_event=stop_heartbeat):
+            while not stop_event.wait(15):
+                try:
+                    with factory() as session:
+                        if not renew_job_lease(session, job_id, lease_token):
+                            logging.warning("Job lease was lost")
+                            return
+                except Exception:
+                    logging.exception("Job lease renewal failed")
+                    return
+        heartbeat_thread = threading.Thread(target=heartbeat, name="job-lease-heartbeat", daemon=True)
+        heartbeat_thread.start()
         try:
             report, error = runner.run(investigation_id, token)
         except Exception:
             logging.exception("Stored retrieval processing failed")
             report, error = None, {"code": "pipeline_not_implemented", "message": "Processing is not available yet."}
+        finally:
+            stop_heartbeat.set()
+            heartbeat_thread.join(timeout=5)
         with factory() as session:
             finish_job(session, investigation_id, token, report, error)
 

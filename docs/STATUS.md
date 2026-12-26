@@ -35,6 +35,7 @@
 - Discovery-provider failure now produces a sanitized, lease-checked `provider_unavailable` artifact rather than a misleading zero-result outcome. Six focused worker/discovery PostgreSQL tests passed on 2026-12-25.
 - Worker lease completion now locks the job and rejects an expired or non-running lease. The complete isolated PostgreSQL API suite passed 79 tests on 2026-12-24, including expired-lease coverage.
 - Web ingestion rechecks the locked worker lease immediately before persistence and commit. A deterministic PostgreSQL test confirmed that expiration after staging rolls back the source and removes its newly finalized file; the focused ingestion/worker/fetch suite passed 24 tests on 2026-12-25.
+- The worker periodically renews a matching, unexpired job lease while processing. PostgreSQL tests verified renewal and rejection of wrong-token, expired and finished jobs; the focused worker/configuration/ingestion suite passed 14 tests on 2026-12-26. Recovery after process death still relies on lease expiration.
 - A synthetic injected-provider worker test covers discovery, original-byte storage, extraction, private PostgreSQL persistence, embedding and candidate retrieval. Ten related PostgreSQL tests passed on 2026-12-24; this does not constitute a live-provider test.
 
 ## Limitations and next step

@@ -163,3 +163,17 @@ For an offline integration check with real cached CLIP and an injected synthetic
 provider, `tests/authorized_image_worker_clip_smoke.py` uses
 `POSTGRES_TEST_DATABASE_URL` and optionally `CLIP_TEST_MODEL_CACHE`. Its reported
 result is not a live-provider check or a retrieval-quality benchmark.
+
+For a repeatable fresh-database migration and focused PostgreSQL regression on
+Windows, start the existing isolated `context-detective-3a-test` database and
+run from the repository root:
+
+```powershell
+.\scripts\test-fresh-postgres.ps1 -Focused
+```
+
+Omit `-Focused` for the full API suite. The helper checks the Compose project
+and service labels, creates a uniquely named disposable database, applies the
+Alembic chain, runs tests in a temporary container, and removes only the database
+it created. It requires the existing test image and network and downloads test
+dependencies into the temporary container; it does not delete Docker volumes.

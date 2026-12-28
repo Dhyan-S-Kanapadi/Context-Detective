@@ -67,6 +67,7 @@
 - On 2026-12-28 the authorized image-discovery worker path passed an offline smoke with real cached CLIP, isolated PostgreSQL and an injected synthetic image provider: one synthetic source was accepted and no verdict was produced. This does not verify a live provider or retrieval quality.
 - A trusted local owner can revoke image-search authorization even while a job is running; future lookups and retries then find no authorization. The PostgreSQL authorization/worker/smoke suite passed 24 tests, including cross-owner rejection and a no-provider-call check after revocation. A worker that already read the URL or started a request can still use it; revocation cannot cancel that request.
 - Fresh-database verification on 2026-12-28: the complete Alembic chain applied from an empty, uniquely named disposable PostgreSQL database to `0006_image_search_consent`. The authorization, worker configuration, worker retrieval, guarded smoke and web-ingestion tests passed 41 tests; the disposable database was removed afterward. This did not contact live providers.
+- `scripts/test-fresh-postgres.ps1 -Focused` now repeats the isolated fresh-database migration and focused suite after checking the Compose project and service labels. It passed 41 tests and left zero databases matching its temporary naming pattern. The full-suite mode has not been run through this helper.
 
 ## Limitations and next step
 

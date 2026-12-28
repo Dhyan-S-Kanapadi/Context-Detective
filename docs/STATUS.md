@@ -66,6 +66,7 @@
 - A guarded live-worker smoke command is available for an explicitly authorized public synthetic image and disposable database. Its PostgreSQL and fault-injection suite passed 23 tests with injected providers, including retention of the temporary directory and test rows on an uncertain outcome; the full API suite passed 151 tests with 2 deprecation warnings. The command has not yet been run with a live provider because credentials were not available to the agent process.
 - On 2026-12-28 the authorized image-discovery worker path passed an offline smoke with real cached CLIP, isolated PostgreSQL and an injected synthetic image provider: one synthetic source was accepted and no verdict was produced. This does not verify a live provider or retrieval quality.
 - A trusted local owner can revoke image-search authorization even while a job is running; future lookups and retries then find no authorization. The PostgreSQL authorization/worker/smoke suite passed 24 tests, including cross-owner rejection and a no-provider-call check after revocation. A worker that already read the URL or started a request can still use it; revocation cannot cancel that request.
+- Fresh-database verification on 2026-12-28: the complete Alembic chain applied from an empty, uniquely named disposable PostgreSQL database to `0006_image_search_consent`. The authorization, worker configuration, worker retrieval, guarded smoke and web-ingestion tests passed 41 tests; the disposable database was removed afterward. This did not contact live providers.
 
 ## Limitations and next step
 

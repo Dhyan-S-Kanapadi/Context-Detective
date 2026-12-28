@@ -11,18 +11,38 @@ def validate_worker_configuration(env):
     stored = env.get("CONTEXT_DETECTIVE_STORED_RETRIEVAL_ENABLED", "false").lower() == "true"
     web = env.get("CONTEXT_DETECTIVE_WEB_DISCOVERY_ENABLED", "false").lower() == "true"
     image_query = env.get("CONTEXT_DETECTIVE_IMAGE_QUERY_ENABLED", "false").lower() == "true"
+    image_discovery = env.get("CONTEXT_DETECTIVE_IMAGE_DISCOVERY_ENABLED", "false").lower() == "true"
     if web and not stored:
         raise ValueError("web discovery requires stored retrieval to be enabled")
     if image_query and not stored:
         raise ValueError("image query requires stored retrieval to be enabled")
+    if image_discovery and not stored:
+        raise ValueError("image discovery requires stored retrieval to be enabled")
     required = ["DATABASE_URL"]
     if stored:
         required.append("CONTEXT_DETECTIVE_UPLOAD_DIRECTORY")
     if web:
-        required.extend(["TAVILY_API_KEY", "CONTEXT_DETECTIVE_EVIDENCE_DIRECTORY"])
+        required.append("TAVILY_API_KEY")
+    if image_discovery:
+        required.append("SERPAPI_API_KEY")
+    if web or image_discovery:
+        required.append("CONTEXT_DETECTIVE_EVIDENCE_DIRECTORY")
     missing = [name for name in required if not env.get(name, "").strip()]
     if missing:
         raise ValueError("missing worker configuration: " + ", ".join(missing))
+
+
+def build_public_image_discovery(factory, store, provider):
+    """Build an opt-in callback; no authorization means no provider request."""
+    from .discovery_service import discover_public_image_and_ingest
+    from .image_search_authorization import authorized_public_image_for_lease
+    def discover(owner, investigation_id, token):
+        image_url = authorized_public_image_for_lease(factory, investigation_id, owner, token)
+        if image_url is None:
+            return None
+        return discover_public_image_and_ingest(image_url, owner_scope=owner, image_provider=provider,
+                                                factory=factory, store=store, lease=(investigation_id, token))
+    return discover
 
 
 def main():
@@ -32,16 +52,23 @@ def main():
     if os.getenv("CONTEXT_DETECTIVE_STORED_RETRIEVAL_ENABLED", "false").lower() == "true":
         from .embeddings import ClipProvider
         discovery = None
+        image_discovery = None
         store = None
-        if os.getenv("CONTEXT_DETECTIVE_WEB_DISCOVERY_ENABLED", "false").lower() == "true":
-            from .discovery_service import discover_and_ingest
+        web_enabled = os.getenv("CONTEXT_DETECTIVE_WEB_DISCOVERY_ENABLED", "false").lower() == "true"
+        image_enabled = os.getenv("CONTEXT_DETECTIVE_IMAGE_DISCOVERY_ENABLED", "false").lower() == "true"
+        if web_enabled or image_enabled:
             from .evidence_storage import EvidenceStore
+            store = EvidenceStore(os.environ["CONTEXT_DETECTIVE_EVIDENCE_DIRECTORY"])
+        if web_enabled:
+            from .discovery_service import discover_and_ingest
             from .web_discovery import TavilySearch
             search = TavilySearch(os.environ["TAVILY_API_KEY"])
-            store = EvidenceStore(os.environ["CONTEXT_DETECTIVE_EVIDENCE_DIRECTORY"])
             def discovery(query, owner, investigation_id, token):
                 return discover_and_ingest(query, owner_scope=owner, search_provider=search, factory=factory, store=store, lease=(investigation_id, token))
-        runner = DefaultRunner(factory, ClipProvider(cache_folder=os.getenv("HF_HOME")), os.environ["CONTEXT_DETECTIVE_UPLOAD_DIRECTORY"], discovery, store, use_image_query=os.getenv("CONTEXT_DETECTIVE_IMAGE_QUERY_ENABLED", "false").lower() == "true")
+        if image_enabled:
+            from .image_discovery import SerpApiLens
+            image_discovery = build_public_image_discovery(factory, store, SerpApiLens(os.environ["SERPAPI_API_KEY"]))
+        runner = DefaultRunner(factory, ClipProvider(cache_folder=os.getenv("HF_HOME")), os.environ["CONTEXT_DETECTIVE_UPLOAD_DIRECTORY"], discovery, store, use_image_query=os.getenv("CONTEXT_DETECTIVE_IMAGE_QUERY_ENABLED", "false").lower() == "true", image_discovery=image_discovery)
     while True:
         with factory() as session:
             claimed = claim_job(session)

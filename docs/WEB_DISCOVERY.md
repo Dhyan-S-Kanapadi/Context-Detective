@@ -47,8 +47,7 @@ it never publishes uploaded images. Calling it sends that URL to SerpApi.
 For explicitly authorized use, `discover_public_image_and_ingest` in
 `app.discovery_service` sends a supplied public URL to the image provider and
 passes returned page leads through the same safe fetch, private owner-scoped
-storage and optional lease checks as text discovery. This is a service-level
-integration; the worker does not automatically invoke image discovery.
+storage and optional lease checks as text discovery.
 The separate operator authorization command records one already-public URL for
 an owner's queued investigation after explicit disclosure confirmation:
 
@@ -64,6 +63,28 @@ Owner scope is a trusted local identifier, not authentication. Repeating the
 same authorization is idempotent; replacing it is not supported. Authorization
 alone does not start a provider request or enable worker image search. The
 provider independently validates public DNS before sending any URL.
+
+To enable the worker's authorized public-image search, set the following in the
+worker environment in addition to `DATABASE_URL`, upload directory and CLIP
+model configuration:
+
+```powershell
+$env:CONTEXT_DETECTIVE_STORED_RETRIEVAL_ENABLED = "true"
+$env:CONTEXT_DETECTIVE_IMAGE_DISCOVERY_ENABLED = "true"
+$env:SERPAPI_API_KEY = "<set locally; do not commit>"
+$env:CONTEXT_DETECTIVE_EVIDENCE_DIRECTORY = "<shared private evidence directory>"
+```
+
+The worker checks the authorization, owner and active lease before calling the
+provider; without authorization it makes no image-provider request. It never
+publishes the private upload. Results pass through safe fetch and owner-private
+ingestion, then local embedding and retrieval. Internal `image_discovery` and
+`image_web_retrieval` artifacts contain counts and candidate references, not
+the supplied image URL. A provider failure is recorded separately and does not
+prevent the text and image provider paths from being attempted independently.
+Worker retries can repeat a provider request and incur another charge; stopping
+or losing a lease cannot cancel an already in-flight network request. The shared
+API has no user-facing consent field yet; this operator flow is local-only.
 An operator can run the service from `apps/api` after setting `DATABASE_URL`
 and `SERPAPI_API_KEY` locally:
 

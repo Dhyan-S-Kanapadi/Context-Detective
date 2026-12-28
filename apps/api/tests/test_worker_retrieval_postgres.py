@@ -59,6 +59,75 @@ def test_worker_opt_in_embeds_uploaded_image_and_retrieves_visible_image(tmp_pat
             session.execute(delete(EmbeddingCache).where(EmbeddingCache.revision == token))
 
 
+def test_worker_discovers_only_authorized_public_image_and_ingests_privately(tmp_path, monkeypatch):
+    import app.discovery_service as service
+    from app.evidence_storage import EvidenceStore
+    from app.image_search_authorization import authorize_public_image
+    from app.run_worker import build_public_image_discovery
+    from app.safe_fetch import FetchedSource
+    from app.web_discovery import DiscoveryLead, DiscoveryUnavailable
+
+    factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
+    token = uuid.uuid4().hex
+    image_url = "https://example.test/public.png"
+    calls = []
+    class Provider:
+        identity = EmbeddingIdentity("worker-authorized-image", token, 512, "v1")
+        def segment_text(self, text): return [text]
+        def embed_texts(self, texts): return [[1.0] + [0.0] * 511 for _ in texts]
+    class ImageSearch:
+        def search_public_image(self, url, *, limit):
+            calls.append((url, limit))
+            return [DiscoveryLead("https://example.test/" + token, "Synthetic", "", "serpapi_lens")]
+    def unavailable(*args): raise DiscoveryUnavailable("private detail")
+    image = tmp_path / "image.png"; Image.new("RGB", (4, 4), "blue").save(image)
+    digest = hashlib.sha256(image.read_bytes()).hexdigest()
+    with factory.begin() as session:
+        investigation = Investigation(owner_scope=token, claim="synthetic evidence", timezone="UTC", status="queued")
+        session.add(investigation); session.flush(); investigation_id = investigation.id
+        session.add(Job(investigation_id=investigation_id, state="queued", attempt=0))
+        session.add(UploadedAsset(investigation_id=investigation_id, storage_key="image.png", sha256=digest, media_type="image/png", byte_size=image.stat().st_size))
+    store = EvidenceStore(str(tmp_path / "evidence"))
+    original = service.discover_public_image_and_ingest
+    def discover_with_synthetic_fetch(url, **kwargs):
+        return original(url, **kwargs, fetch=lambda address: FetchedSource(address, "text/plain", b"synthetic evidence"))
+    monkeypatch.setattr(service, "discover_public_image_and_ingest", discover_with_synthetic_fetch)
+    callback = build_public_image_discovery(factory, store, ImageSearch())
+    try:
+        with factory.begin() as session:
+            job = session.get(Job, investigation_id)
+            job.state = "running"; job.lease_token = token; job.lease_expires_at = datetime.now(timezone.utc) + timedelta(minutes=2)
+        assert callback(token, investigation_id, token) is None and calls == []
+        with factory.begin() as session:
+            job = session.get(Job, investigation_id)
+            job.state = "queued"; job.lease_token = None; job.lease_expires_at = None
+        assert authorize_public_image(factory, investigation_id, token, image_url) == "created"
+        with factory.begin() as session:
+            job = session.get(Job, investigation_id)
+            job.state = "running"; job.lease_token = token; job.lease_expires_at = datetime.now(timezone.utc) + timedelta(minutes=2)
+        assert callback("other-owner", investigation_id, token) is None and calls == []
+        report, error = DefaultRunner(factory, Provider(), str(tmp_path), unavailable, store, image_discovery=callback).run(investigation_id, token)
+        assert report is None and error["code"] == "pipeline_not_implemented"
+        assert calls == [(image_url, 5)]
+        with factory() as session:
+            source = session.execute(select(EvidenceSource).where(EvidenceSource.owner_scope == token)).scalar_one()
+            assert source.visibility == "private" and source.provenance["discovery_provider"] == "serpapi_lens"
+            assert store.read(source.provenance["article_storage_key"]) == b"synthetic evidence"
+            artifacts = {row.kind: row.payload for row in session.execute(select(EvidenceArtifact).where(EvidenceArtifact.investigation_id == investigation_id)).scalars()}
+            assert artifacts["web_discovery"] == {"status": "provider_unavailable"}
+            assert artifacts["image_discovery"]["accepted"] == 1
+            assert any(candidate["source_id"] == str(source.id) for candidate in artifacts["image_web_retrieval"]["candidates"])
+            assert image_url not in str(artifacts)
+        with factory.begin() as session:
+            session.get(Job, investigation_id).lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        assert callback(token, investigation_id, token) is None and len(calls) == 1
+    finally:
+        with factory.begin() as session:
+            session.execute(delete(Investigation).where(Investigation.id == investigation_id))
+            session.execute(delete(EvidenceSource).where(EvidenceSource.owner_scope == token))
+            session.execute(delete(EmbeddingCache).where(EmbeddingCache.revision == token))
+
+
 @pytest.mark.parametrize("state,attempt,seconds,expected", [("running", 3, -1, True), ("queued", 3, None, True), ("running", 3, 60, False), ("running", 2, -1, False)])
 def test_exhausted_jobs_finish_only_after_lease_expires(state, attempt, seconds, expected):
     factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)

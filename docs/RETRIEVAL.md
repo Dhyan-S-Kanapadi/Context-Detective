@@ -10,7 +10,10 @@ matching owner. The caller must establish the trusted owner scope.
 PostgreSQL full-text search ranks passage text; pgvector cosine distance ranks
 compatible text and image embeddings. Each stream contributes reciprocal rank
 `1 / (60 + rank)`. Matching requires exact model, revision, preprocessing
-version, and dimension. Segment hits are deduplicated by evidence record.
+version, and dimension. Vector streams select the nearest embedding per passage
+or image before applying their candidate limits, so repeated segments of the
+same record do not consume multiple candidate slots. This uses a PostgreSQL
+window operation and may add sorting work for large evidence collections.
 Optionally, `query_image_vector` adds image-to-passage and image-to-image
 ranking streams in the same model space. This changes fusion weights and has
 not been evaluated as a real-world quality improvement.
@@ -50,6 +53,6 @@ different event dates, and another owner's matching private evidence. On
 2026-12-24 the desired visible source ranked 1 of 3 returned results, with zero
 private-source leaks. These handcrafted vectors and labels test wiring and
 filtering only; they do not measure real-world retrieval quality.
-There is no approximate index. Candidate
-limits are bounded, so a source with many segments can reduce result diversity.
+There is no approximate index. Candidate limits are bounded, so a source with
+many distinct passages can still reduce result diversity.
 Similarity does not establish factual support.

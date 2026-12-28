@@ -48,6 +48,31 @@ def test_retrieval_rejects_invalid_query():
         retrieve_evidence(None, owner_scope=None, identity=EmbeddingIdentity("x", "v", 512, "v"), query_vector=[1.0] + [0.0] * 511, query_image_vector=[0.0] * 512)
 
 
+def test_multiple_segments_do_not_crowd_out_other_passages():
+    factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
+    token = uuid.uuid4().hex
+    identity = EmbeddingIdentity("segment-crowding-test", token, 512, "v1")
+    provider = type("Provider", (), {"identity": identity})()
+    source_ids = []
+    try:
+        with factory.begin() as session:
+            for title, count, values in [("many segments", 12, [1.0, 0.0]), ("other source", 1, [0.9, 0.1])]:
+                source = EvidenceSource(source_url="https://example.test/" + uuid.uuid4().hex, source_identity=uuid.uuid4().hex, title=title, content_hash="a" * 64, visibility="private", owner_scope=token)
+                session.add(source); session.flush(); source_ids.append(source.id)
+                passage = EvidencePassage(source_id=source.id, position=0, text=title, content_hash="b" * 64, chunking_version="test")
+                session.add(passage); session.flush()
+                for index in range(count):
+                    cache_or_link(session, provider, uuid.uuid4().hex * 2, "text", values + [0.0] * 510, passage_id=passage.id, segment_index=index)
+        with factory() as session:
+            hits = retrieve_evidence(session, owner_scope=token, identity=identity, query_vector=[1.0, 0.0] + [0.0] * 510, limit=2)
+            assert [hit.title for hit in hits] == ["many segments", "other source"]
+            assert retrieve_evidence(session, owner_scope="other-owner", identity=identity, query_vector=[1.0, 0.0] + [0.0] * 510, limit=2) == []
+    finally:
+        with factory.begin() as session:
+            session.execute(delete(EvidenceSource).where(EvidenceSource.id.in_(source_ids)))
+            session.execute(delete(EmbeddingCache).where(EmbeddingCache.revision == token))
+
+
 def test_image_vector_retrieval_preserves_caption():
     factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
     token = uuid.uuid4().hex

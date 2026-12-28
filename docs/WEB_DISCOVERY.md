@@ -49,6 +49,21 @@ For explicitly authorized use, `discover_public_image_and_ingest` in
 passes returned page leads through the same safe fetch, private owner-scoped
 storage and optional lease checks as text discovery. This is a service-level
 integration; the worker does not automatically invoke image discovery.
+The separate operator authorization command records one already-public URL for
+an owner's queued investigation after explicit disclosure confirmation:
+
+```powershell
+python -m app.image_search_authorization --investigation-id "<investigation-uuid>" --owner-scope "<trusted-owner>" --public-image-url "<already-public-https-image-url>" --confirm-public-image-disclosure
+```
+
+It requires `DATABASE_URL` and migration `0006_image_search_consent`. Run it
+before a worker claims the job. The URL must not contain credentials, a query
+string or fragment; it is stored in the local database. The operator must ensure
+it represents the investigation image and is authorized for public disclosure.
+Owner scope is a trusted local identifier, not authentication. Repeating the
+same authorization is idempotent; replacing it is not supported. Authorization
+alone does not start a provider request or enable worker image search. The
+provider independently validates public DNS before sending any URL.
 An operator can run the service from `apps/api` after setting `DATABASE_URL`
 and `SERPAPI_API_KEY` locally:
 

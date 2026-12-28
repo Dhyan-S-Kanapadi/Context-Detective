@@ -121,3 +121,27 @@ Each command makes at most one potentially billable provider request. Tavily
 receives a fixed synthetic query; SerpApi receives the supplied already-public
 image URL. The command prints only the provider and number of valid leads. A
 successful request with zero leads confirms connectivity, not search quality.
+
+## Authorized worker live smoke
+
+For a separate live check of the authorized worker path, prepare a **disposable
+test database** migrated through `0006_image_search_consent`, an existing CLIP
+cache, and a local synthetic image whose bytes correspond to an already-public
+URL. Set `POSTGRES_TEST_DATABASE_URL` and `SERPAPI_API_KEY` locally, then run
+from `apps/api`:
+
+```powershell
+python -m app.live_image_worker_smoke --image-root "<trusted-local-image-root>" --image-path "<relative-synthetic-image-path>" --public-image-url "<url-of-the-same-public-image>" --model-cache "<local-clip-cache>" --confirm-image-matches-url --confirm-disposable-database --confirm-external-request
+```
+
+The command makes one potentially billable image-provider request and may fetch
+returned pages. It does not upload the local image. It runs the worker runner
+with a synthetic leased job, not the background scheduler. It outputs counts
+only and keeps the incomplete-pipeline result; zero accepted sources can still
+mean the provider request completed. On success it deletes its own investigation,
+private sources and temporary files; compatible embedding cache entries may be
+shared and are retained. If a database outcome is uncertain or cleanup fails,
+it preserves the temporary directory and reports its owner and path for manual
+reconciliation. Do not delete those files until database references and the
+reconciliation ledger have been checked. Use a trusted stable image directory;
+the local validation does not defend against concurrent file replacement.

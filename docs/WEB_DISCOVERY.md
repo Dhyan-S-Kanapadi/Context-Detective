@@ -145,3 +145,8 @@ it preserves the temporary directory and reports its owner and path for manual
 reconciliation. Do not delete those files until database references and the
 reconciliation ledger have been checked. Use a trusted stable image directory;
 the local validation does not defend against concurrent file replacement.
+
+For an offline integration check with real cached CLIP and an injected synthetic
+provider, `tests/authorized_image_worker_clip_smoke.py` uses
+`POSTGRES_TEST_DATABASE_URL` and optionally `CLIP_TEST_MODEL_CACHE`. Its reported
+result is not a live-provider check or a retrieval-quality benchmark.

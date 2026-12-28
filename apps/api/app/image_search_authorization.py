@@ -61,21 +61,42 @@ def authorized_public_image_for_lease(factory, investigation_id, owner_scope, le
         return image_url
 
 
+def revoke_public_image(factory, investigation_id, owner_scope):
+    """Remove future authorization; a request already in flight may continue."""
+    if not isinstance(owner_scope, str) or not owner_scope.strip():
+        raise ValueError("a trusted owner scope is required")
+    with factory.begin() as session:
+        job = session.execute(select(Job).where(Job.investigation_id == investigation_id).with_for_update()).scalar_one_or_none()
+        investigation = session.get(Investigation, investigation_id)
+        if not job or not investigation or investigation.owner_scope != owner_scope:
+            raise ValueError("investigation is not accessible to this owner")
+        existing = session.get(ImageSearchAuthorization, investigation_id)
+        if existing is None:
+            return "absent"
+        session.delete(existing)
+        return "revoked"
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Authorize a queued investigation to disclose an already-public image URL.")
     parser.add_argument("--investigation-id", required=True, type=UUID)
     parser.add_argument("--owner-scope", required=True)
-    parser.add_argument("--public-image-url", required=True)
+    parser.add_argument("--public-image-url")
     parser.add_argument("--confirm-public-image-disclosure", action="store_true")
+    parser.add_argument("--revoke", action="store_true", help="Remove authorization for future requests")
     args = parser.parse_args(argv)
-    if not args.confirm_public_image_disclosure:
-        parser.error("--confirm-public-image-disclosure is required")
+    if args.revoke:
+        if args.public_image_url or args.confirm_public_image_disclosure:
+            parser.error("--revoke cannot be combined with a URL or disclosure confirmation")
+    elif not args.public_image_url or not args.confirm_public_image_disclosure:
+        parser.error("--public-image-url and --confirm-public-image-disclosure are required")
     database_url = os.getenv("DATABASE_URL", "").strip()
     if not database_url:
         print("DATABASE_URL is not configured", file=sys.stderr)
         return 2
     try:
-        action = authorize_public_image(session_factory(database_url), args.investigation_id, args.owner_scope, args.public_image_url)
+        factory = session_factory(database_url)
+        action = revoke_public_image(factory, args.investigation_id, args.owner_scope) if args.revoke else authorize_public_image(factory, args.investigation_id, args.owner_scope, args.public_image_url)
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 1

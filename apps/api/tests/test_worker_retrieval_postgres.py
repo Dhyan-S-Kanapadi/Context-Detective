@@ -62,7 +62,7 @@ def test_worker_opt_in_embeds_uploaded_image_and_retrieves_visible_image(tmp_pat
 def test_worker_discovers_only_authorized_public_image_and_ingests_privately(tmp_path, monkeypatch):
     import app.discovery_service as service
     from app.evidence_storage import EvidenceStore
-    from app.image_search_authorization import authorize_public_image
+    from app.image_search_authorization import authorize_public_image, revoke_public_image
     from app.run_worker import build_public_image_discovery
     from app.safe_fetch import FetchedSource
     from app.web_discovery import DiscoveryLead, DiscoveryUnavailable
@@ -118,6 +118,8 @@ def test_worker_discovers_only_authorized_public_image_and_ingests_privately(tmp
             assert artifacts["image_discovery"]["accepted"] == 1
             assert any(candidate["source_id"] == str(source.id) for candidate in artifacts["image_web_retrieval"]["candidates"])
             assert image_url not in str(artifacts)
+        assert revoke_public_image(factory, investigation_id, token) == "revoked"
+        assert callback(token, investigation_id, token) is None and len(calls) == 1
         with factory.begin() as session:
             session.get(Job, investigation_id).lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
         assert callback(token, investigation_id, token) is None and len(calls) == 1

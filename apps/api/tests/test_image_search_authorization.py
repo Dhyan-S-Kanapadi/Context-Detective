@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import create_engine, delete
 from sqlalchemy.orm import sessionmaker
 
-from app.image_search_authorization import authorize_public_image, authorized_public_image_for_lease, main, validate_public_image_url
+from app.image_search_authorization import authorize_public_image, authorized_public_image_for_lease, main, revoke_public_image, validate_public_image_url
 from app.models import ImageSearchAuthorization, Investigation, Job
 
 DATABASE_URL = os.getenv("POSTGRES_TEST_DATABASE_URL")
@@ -22,6 +22,12 @@ def test_cli_requires_explicit_disclosure_confirmation(monkeypatch):
     monkeypatch.setattr("app.image_search_authorization.session_factory", lambda *_: pytest.fail("must not connect"))
     with pytest.raises(SystemExit):
         main(["--investigation-id", str(uuid.uuid4()), "--owner-scope", "owner", "--public-image-url", "https://example.test/a.png"])
+
+
+def test_revoke_cannot_be_combined_with_new_disclosure(monkeypatch):
+    monkeypatch.setattr("app.image_search_authorization.session_factory", lambda *_: pytest.fail("must not connect"))
+    with pytest.raises(SystemExit):
+        main(["--investigation-id", str(uuid.uuid4()), "--owner-scope", "owner", "--public-image-url", "https://example.test/a.png", "--revoke"])
 
 
 @pytest.mark.skipif(not DATABASE_URL, reason="PostgreSQL test URL required")
@@ -49,6 +55,11 @@ def test_authorization_is_scoped_idempotent_and_queued_only():
             authorize_public_image(factory, investigation_id, owner, "https://example.test/image.png")
         with factory() as session:
             assert session.get(ImageSearchAuthorization, investigation_id).public_image_url == "https://example.test/image.png"
+        with pytest.raises(ValueError):
+            revoke_public_image(factory, investigation_id, "other-owner")
+        assert revoke_public_image(factory, investigation_id, owner) == "revoked"
+        assert authorized_public_image_for_lease(factory, investigation_id, owner, owner) is None
+        assert revoke_public_image(factory, investigation_id, owner) == "absent"
         with factory.begin() as session:
             session.get(Job, investigation_id).lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
         assert authorized_public_image_for_lease(factory, investigation_id, owner, owner) is None

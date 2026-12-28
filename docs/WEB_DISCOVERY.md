@@ -64,6 +64,19 @@ same authorization is idempotent; replacing it is not supported. Authorization
 alone does not start a provider request or enable worker image search. The
 provider independently validates public DNS before sending any URL.
 
+To withdraw an authorization for an investigation owned by the trusted local
+operator, run:
+
+```powershell
+python -m app.image_search_authorization --investigation-id "<investigation-uuid>" --owner-scope "<trusted-owner>" --revoke
+```
+
+Revocation removes the authorization for future lookups and retries, including
+when a job is running. It cannot stop a request already in flight, and a worker
+that has already read the authorization may still start its request after the
+revocation. To replace a URL, revoke it and authorize the new URL while the job
+is still queued. These local owner checks do not provide public authentication.
+
 To enable the worker's authorized public-image search, set the following in the
 worker environment in addition to `DATABASE_URL`, upload directory and CLIP
 model configuration:

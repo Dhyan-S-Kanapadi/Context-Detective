@@ -6,4 +6,4 @@ Local development starts with FastAPI, PostgreSQL with pgvector, local files, re
 
 Guardrails belong at request validation and safe fetch boundaries. Cache records must retain provenance and are not independent evidence. Evaluations grow alongside retrieval and verification; they must distinguish stored, live, and cached paths.
 
-Authentication and ownership are deployment decisions not implemented locally. No client-provided user ID is authentication.
+Production authentication and identity-provider ownership are deployment decisions not implemented locally. The explicitly opt-in shared local development/test owner is blocked in all other environments; see API_SAFETY.md. No client-provided user ID is authentication.

@@ -57,3 +57,14 @@ def test_local_nli_requires_context_reports_and_model_directory():
         validate_worker_configuration(env)
     env["CONTEXT_DETECTIVE_NLI_MODEL_DIRECTORY"] = "/local/nli"
     validate_worker_configuration(env)
+
+
+def test_wikimedia_explicitly_selected_needs_no_paid_key():
+    settings={"DATABASE_URL":"configured","CONTEXT_DETECTIVE_STORED_RETRIEVAL_ENABLED":"true",
+              "CONTEXT_DETECTIVE_WEB_DISCOVERY_ENABLED":"true","CONTEXT_DETECTIVE_UPLOAD_DIRECTORY":"/uploads",
+              "CONTEXT_DETECTIVE_EVIDENCE_DIRECTORY":"/evidence",
+              "CONTEXT_DETECTIVE_TEXT_SEARCH_PROVIDER":"wikimedia"}
+    validate_worker_configuration(settings)
+    settings["CONTEXT_DETECTIVE_TEXT_SEARCH_PROVIDER"]="unknown"
+    with pytest.raises(ValueError,match="unsupported text-search provider"):
+        validate_worker_configuration(settings)

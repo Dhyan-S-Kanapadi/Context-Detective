@@ -222,3 +222,48 @@ def test_synthetic_overlapping_evidence_and_owner_boundaries():
         with factory.begin() as session:
             session.execute(delete(EvidenceSource).where(EvidenceSource.id.in_(ids)))
             session.execute(delete(EmbeddingCache).where(EmbeddingCache.revision == token))
+
+
+def test_image_origins_deduplicate_sources_and_filter_owner_model_and_modality():
+    from app.retrieval import retrieve_image_origins
+    factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
+    token = uuid.uuid4().hex
+    identity = EmbeddingIdentity("origin-test", token, 512, "v1")
+    provider = type("Provider", (), {"identity": identity})()
+    incompatible = type("Provider", (), {"identity": EmbeddingIdentity("other", token, 512, "v1")})()
+    source_ids = []
+    nearest_ids = []
+    try:
+        with factory.begin() as session:
+            for title, visibility, owner, count, values, model, modality in [
+                ("many", "private", token, 12, [1.0,0.0], provider,"image"),
+                ("public second", "public", None, 1, [.8,.2], provider,"image"),
+                ("private other", "private","other",1,[1.0,0.0],provider,"image"),
+                ("wrong model", "private",token,1,[1.0,0.0],incompatible,"image"),
+                ("wrong modality", "private",token,1,[1.0,0.0],provider,"text"),
+                ("stale embedding", "private",token,1,[1.0,0.0],provider,"image"),
+            ]:
+                source=EvidenceSource(source_url="https://example.test/"+uuid.uuid4().hex,
+                    source_identity=uuid.uuid4().hex,title=title,content_hash="a"*64,
+                    visibility=visibility,owner_scope=owner)
+                session.add(source);session.flush();source_ids.append(source.id)
+                for index in range(count):
+                    digest=uuid.uuid4().hex*2
+                    image=EvidenceImage(source_id=source.id,storage_key=f"original/{index}",
+                          content_hash=digest,mime_type="image/png",width=2,height=2,caption=title)
+                    session.add(image);session.flush()
+                    cache_or_link(session,model,uuid.uuid4().hex*2 if title=="stale embedding" else digest,
+                                  modality,values+[0.0]*510,image_id=image.id)
+                    if title=="many": nearest_ids.append(image.id)
+        with factory() as session:
+            hits=retrieve_image_origins(session,owner_scope=token,identity=identity,
+                                        query_image_vector=[1.,0.]+[0.]*510,limit=2)
+            assert [hit.title for hit in hits]==["many","public second"]
+            assert hits[0].image_id==min(nearest_ids)
+            assert hits[0].cosine_similarity==pytest.approx(1.0)
+            assert [hit.title for hit in retrieve_image_origins(session,owner_scope=None,identity=identity,
+                        query_image_vector=[1.,0.]+[0.]*510,limit=2)]==["public second"]
+    finally:
+        with factory.begin() as session:
+            session.execute(delete(EvidenceSource).where(EvidenceSource.id.in_(source_ids)))
+            session.execute(delete(EmbeddingCache).where(EmbeddingCache.revision==token))

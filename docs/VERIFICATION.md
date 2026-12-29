@@ -389,3 +389,85 @@ supplied text, not representative real-world factual or visual accuracy.
 The real-model smoke also classified an unrelated sleeping-dog premise and open-park hypothesis as contradiction rather than neutral; the wiring test explicitly records this known semantic error. More model capacity alone did not improve this task. Keep public abstention;
 consider a task-specialized model with independent evaluation rather than
 promoting either generic NLI model into a decisive verifier.
+
+### Fact-verification-trained candidate (2026-12-29)
+
+We evaluated the MIT-licensed [MoritzLaurer/DeBERTa-v3-base-mnli-fever-anli](https://huggingface.co/MoritzLaurer/DeBERTa-v3-base-mnli-fever-anli/tree/6f5cf0a2b59cabb106aca4c287eed12e357e90eb)
+at revision `6f5cf0a2b59cabb106aca4c287eed12e357e90eb`. The official model
+card reports training on FEVER-NLI, MultiNLI and ANLI. Unlike the previous
+SNLI/MultiNLI-only candidates, it has task-relevant fact-verification
+training. This still only tests the relation between supplied evidence and a
+claim; training-corpus overlap with Wikipedia or VitaminC cannot be ruled out.
+
+The experiment loads only the pinned official 368,877,646-byte
+`model.safetensors` (SHA-256
+`06d6fd89edd4f97816831626daafbdb0b029cf63bae8edc0bccab1d64e2e7707`)
+and six pinned local configuration/tokenizer files. No pickle weights,
+remote code, custom model architecture, provider API or network inference
+are allowed. The explicit local-device CPU experiment uses PyTorch
+2.7.1+cpu, Transformers 4.57.3 and SentencePiece 0.2.1. It respects the
+same 600-character premise/2,000-character claim and 512-token limits,
+refuses truncation, and interprets the verified label order as entailment,
+neutral, contradiction. Inference deadline checks are cooperative rather
+than a process-level timeout. The model is **not registered in runtime**.
+
+Run from `apps/api` after preparing the previous diagnostic and calibration
+datasets above. Install CPU inference dependencies into the local virtualenv:
+
+```bash
+python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.7.1
+python -m pip install transformers==4.57.3 sentencepiece==0.2.1
+```
+
+Download only the seven files listed in `app/verification_fever_candidate.py`
+from the exact pinned model revision into a fresh ignored directory
+`models/fever_deberta`; the CLI checks size and SHA-256 of every artifact
+before loading. These model and licensed dataset files are not committed.
+
+```bash
+D=../../data/benchmarks/vitaminc
+M=../../models/fever_deberta
+python -m app.verification_fever_candidate --dataset "$D/calibration-disjoint.json" \
+  --model-directory "$M" --output "$D/fever-candidate-validation.json"
+python -m app.verification_fever_holdout prepare --test "$D/test.jsonl" \
+  --diagnostic "$D/real-test-balanced-90.json" --previous "$D/calibration-disjoint.json" \
+  --output "$D/fever-fresh-holdout.json"
+python -m app.verification_fever_holdout evaluate --dataset "$D/fever-fresh-holdout.json" \
+  --policy ../../evals/benchmarks/fever_candidate_policy_v1.json --model-directory "$M" \
+  --output "$D/fever-heldout-result.json"
+```
+
+The new holdout is exactly 300 previously unused real-revision test cases
+(100 per class), with all IDs, normalized page IDs, normalized claim and
+premise hashes from the prior 90 diagnostic examples, 300 validation cases,
+and 150 previously evaluated held-out examples excluded. Fixed selection
+seed `context-detective-fever-specialist-holdout-v1`; holdout digest
+`bc2d259f846d772515a99f7a1c1507fd3a8012beb4bea72aee0b5fe1ad2e350b`.
+The holdout schema version initially exceeded the dataset's 64-character
+limit; only the version string was shortened before inference, not the
+sample or split. The frozen validation result in
+`evals/benchmarks/fever_candidate_policy_v1.json` has SHA-256
+`702b9716eb71547320dcf1f67caa92dc4431afdb9a52dacede5a75415c60c6ad`
+and selects strict margin > 4.702564239501953. The test CLI validates the
+exact frozen policy and sample hashes; it does not recalibrate.
+
+| Model, split | Argmax correct | Non-unknown | Wrong non-unknown | Unknown overclaims | Strict rule: correct/admitted |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| xsmall, previous validation | 167/300 | 160 | 54 | 39/100 | 4/4 |
+| generic base, previous validation | 161/300 | 182 | 71 | 50/100 | 0/0 |
+| FEVER-trained candidate, same validation | 206/300 (68.7%) | 162 | 35 | 21/100 | 16/16 |
+| FEVER-trained candidate, fresh holdout | 201/300 (67.0%) | 154 | 34 | 19/100 | 13/13 |
+
+Held-out selective coverage is just **4.3% (13/300)**; zero of 13 admitted
+predictions was wrong, and zero of 100 unknown examples were overclaimed.
+No inference failures. Validation p50/p95 358.662/532.071 ms; held-out
+360.801/522.679 ms. The candidate is a stronger local text diagnostic but
+its coverage is poor and the 13 admitted cases are far too few to support
+production reliability. Even under independent binomial sampling, zero
+errors on 13 admits gives a one-sided 95% upper bound of about 20.6%;
+the class-balanced filtered sample does not justify population inference.
+Do not retune on this holdout or enable its runtime threshold. The public
+verdict still abstains, and no image/date/location claim is evaluated.
+
+Held-out result JSON digest:
+`3218d21e65540e74b559e823f7ba7ccc566122ebd1666afe2e193e4d79a10e4a`.

@@ -17,8 +17,8 @@ discovery without stored retrieval, a Tavily key, or an evidence directory
 causes startup to fail with the missing setting names, without printing values.
 At most five leads are fetched, and accepted sources are stored privately for the
 investigation owner. Sources are untrusted and do not establish a verdict.
-Provider results are filtered to HTTPS URLs on port 443 before they count toward
-the lead limit; safe fetch then validates DNS and the response independently.
+Provider results from general web search are filtered to HTTPS URLs on port 443 before they count toward
+the lead limit; safe fetch validates DNS and the response independently. The fixed-endpoint Wikimedia path below uses its own narrow revision transport.
 New sources are embedded locally and matching results are recorded in a separate internal `web_retrieval`
 artifact after a lease check. Candidate limits can exclude a discovered source;
 the previous stored-retrieval artifact remains unchanged.
@@ -177,3 +177,114 @@ and service labels, creates a uniquely named disposable database, applies the
 Alembic chain, runs tests in a temporary container, and removes only the database
 it created. It requires the existing test image and network and downloads test
 dependencies into the temporary container; it does not delete Docker volumes.
+
+## Claim-level text discovery authorization
+
+A globally enabled web-search worker is **not** authorization to disclose
+each user's claim. Migration `0007_text_search_consent` records a private
+operator-managed authorization for the exact stored claim SHA-256 and
+provider identifier. There is no implicit authorization for previous
+investigations. The supported provider identifiers are `tavily` and `wikimedia`; neither can reuse the other's authorization.
+
+In a controlled local testing workflow, with the worker paused, review
+the exact stored claim and obtain explicit permission from its owner to
+send that claim to Tavily. The trusted operator can calculate the SHA-256
+of its exact UTF-8 bytes locally (no normalization), then authorize the
+eligible queued investigation:
+
+```bash
+python -m app.text_search_authorization --investigation-id UUID \
+  --owner-scope VERIFIED_OWNER --provider tavily \
+  --expected-claim-sha256 REVIEWED_SHA256 --confirm-claim-disclosure
+```
+
+The CLI does not send data to the provider. It refuses owner mismatch,
+changed claim, non-queued authorization, unsupported provider and missing
+explicit confirmation. Authorizations are idempotent for the same claim
+and provider and cascade when the investigation is removed. The owner
+may revoke authorization (an operator invokes the command):
+
+```bash
+python -m app.text_search_authorization --investigation-id UUID \
+  --owner-scope VERIFIED_OWNER --revoke
+```
+
+The configured worker callback verifies exact claim digest, owner, provider
+and current active lease before beginning discovery, then rechecks them
+immediately at provider search and before each external source fetch. No
+permission means no provider request. Revocation prevents subsequent
+checks from permitting requests, but cannot cancel a request already
+started or prevent a race after a final authorization check. Imported
+evidence still follows the regular private owner-scoped ingestion path.
+The callback uses no provider if the stored claim has changed.
+
+The canonical frontend/API contract does not yet support an atomic
+user-facing consent option at submission time. The trusted operator
+workflow is only for controlled testing; do not enable this mode for
+public interactive users until the teammate-owned UI and canonical contract
+agree on consent and revocation behavior. No actual user claim or paid
+provider request was sent in the regression.
+
+## Optional no-key Wikimedia encyclopedia discovery
+
+A provider choice is now explicit:
+
+```powershell
+$env:CONTEXT_DETECTIVE_STORED_RETRIEVAL_ENABLED = "true"
+$env:CONTEXT_DETECTIVE_WEB_DISCOVERY_ENABLED = "true"
+$env:CONTEXT_DETECTIVE_TEXT_SEARCH_PROVIDER = "wikimedia"
+$env:CONTEXT_DETECTIVE_EVIDENCE_DIRECTORY = "<shared private evidence directory>"
+```
+
+The default provider remains `tavily` and requires its key if enabled;
+`wikimedia` does not require an API key, and never silently falls back to a
+paid or different provider. The operator must separately authorize the
+specific exact claim digest with `--provider wikimedia`. Existing Tavily
+authorization does not permit sending the claim to Wikimedia (or vice versa).
+Public interactive consent still requires a coordinated contract/UI change.
+
+The adapter uses the official [MediaWiki search API](https://www.mediawiki.org/wiki/API:Search)
+with the search generator, main namespace, at most five results, revision
+IDs, explicit API format, and server-load protection. Only positive
+numeric revision IDs from validated ranked results become leads; links,
+snippets and arbitrary URLs supplied by provider results are ignored.
+It then uses the official [revision HTML endpoint](https://www.mediawiki.org/wiki/API:REST_API/Reference)
+at a fixed HTTPS hostname and strictly reconstructed numeric revision path.
+This narrow endpoint-specific transport is not a generic fetch proxy:
+redirects are disabled, the TLS hostname is verified by the standard
+HTTPS client, and only text/html with matching Content-Revision-Id,
+uncompressed bounded bytes, and an exact response URL is accepted.
+The direct DNS-pinned arbitrary-web fetch path remains unchanged for
+Tavily/SerpApi. Wikimedia's fixed public endpoint can use the operator's
+trusted HTTPS proxy when configured. Original HTML must additionally match
+the exact revision identifier, article namespace, title and page ID metadata
+before ingestion. Rendered HTML can change if a template is updated; the
+record retains the **actual fetched original-byte digest**, not an assumption
+that rendered content is immutable forever.
+
+The adapter identifies Context Detective with its public project URL per
+[Wikimedia's User-Agent policy](https://foundation.wikimedia.org/wiki/Policy:User-Agent_policy).
+Requests are serial per worker instance, spaced at least one second apart;
+HTTP 429/503 and API maxlag/ratelimited errors defer future requests using a
+valid Retry-After value when supplied, otherwise a one-minute backoff.
+There is no retry, no cross-provider fallback, and the process-local spacing
+is not a distributed rate limiter. Before public deployment configure
+central egress and a deployment-level request budget/contact identity.
+Consent and owner/lease/digest are rechecked after pacing and before
+starting each actual provider request; revocation cannot cancel a request
+already in flight. Timeouts and bounded read loops are cooperative; no hard
+process-level deadline is established for every network operation.
+
+The original HTML is retained privately with fetch URL, page/revision IDs
+and SHA-256. The human citation links to the exact historical revision;
+evidence source metadata records Wikimedia article-text attribution,
+CC BY-SA 4.0 license link, terms, and that text was extracted and segmented.
+Reports citing Wikipedia include a credit in the source title and explicit
+license/attribution limitation. See the
+[Wikimedia Terms of Use](https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use)
+for text reuse, attribution and exceptions. Third-party non-free material,
+media and quoted works may have different rights; no media is retrieved,
+original HTML is not served in the report, and this is not blanket permission
+to redistribute article content. Wikipedia is a contextual encyclopedia,
+not a source of verified truth, a general news search engine, or an image
+authentication service.

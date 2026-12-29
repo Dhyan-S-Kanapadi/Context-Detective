@@ -1,0 +1,24 @@
+{
+  "clip_artifact_sha256": "a62934cf6216e42859223aed2df08b4f1bd0042cb31be80d2db5cd54f71c0d16",
+  "development_manifest_sha256": "cd15727559ee8859981f70302cd8d5cdd12dbae0faceca7d2490b965f68f4882",
+  "development_metrics": {
+    "absent_false_matches": 0,
+    "absent_queries": 12,
+    "conditional_accuracy": 1.0,
+    "positive_admitted": 9,
+    "positive_correct": 9,
+    "positive_coverage": 0.75,
+    "positive_wrong": 0,
+    "queried_images": 12,
+    "rank1_correct": 12
+  },
+  "embedding_identity": {
+    "dimension": 512,
+    "model": "sentence-transformers/clip-ViT-B-32",
+    "preprocessing_version": "clip-v1",
+    "revision": "afe976e3f4ea04b633edb0089a7e5088ddbe9212"
+  },
+  "protocol": "top2-source-dedup-strict-cosine-v1",
+  "query_transform": "center_80_percent_max320_jpeg80",
+  "strict_floor": 0.9367506504058838
+}

@@ -36,7 +36,7 @@ class DefaultRunner:
     def _prepare_and_retrieve(self, investigation_id, lease_token):
         from .embeddings import validate_vector
         from .preparation import ImageIntegrityError, prepare_claim_image
-        from .retrieval import retrieve_evidence
+        from .retrieval import interleave_image_context, retrieve_evidence, retrieve_image_origins
 
         with self.factory() as session:
             job = session.get(Job, investigation_id)
@@ -73,7 +73,15 @@ class DefaultRunner:
             job = session.execute(select(Job).where(Job.investigation_id == investigation_id).with_for_update()).scalar_one_or_none()
             if not job or job.state != "running" or job.lease_token != lease_token or not job.lease_expires_at or job.lease_expires_at <= datetime.now(timezone.utc):
                 return
+            current = session.get(Investigation, investigation_id)
+            current_asset = session.execute(select(UploadedAsset).where(UploadedAsset.investigation_id == investigation_id)).scalar_one_or_none()
+            if (not current or current.owner_scope != owner or current.claim != claim
+                    or not current_asset or (current_asset.sha256, current_asset.byte_size, current_asset.media_type, current_asset.storage_key)
+                    != (sha, expected_size, expected_media, expected_key)):
+                return
             hits = retrieve_evidence(session, owner_scope=owner, identity=self.provider.identity, query_vector=vector, query_text=prepared.claim.normalized_claim, query_image_vector=image_vector)
+            if job.lease_expires_at <= datetime.now(timezone.utc):
+                return
             session.add(EvidenceArtifact(investigation_id=investigation_id, kind="stored_retrieval", payload={"candidates": [{"source_id": str(hit.source_id), "passage_id": str(hit.passage_id) if hit.passage_id else None, "image_id": str(hit.image_id) if hit.image_id else None, "score": hit.score} for hit in hits], "limitations": ["Similarity is not verification.", "Long-claim segment vectors are averaged."] if len(segments) > 1 else ["Similarity is not verification."]}))
         current_hits = list(hits)
         discovery_unavailable = False
@@ -116,6 +124,34 @@ class DefaultRunner:
                     current_hits.extend(hit for hit in refreshed if hit.source_id in discovered.source_ids)
                     session.add(EvidenceArtifact(investigation_id=investigation_id, kind=retrieval_kind, payload={"candidates": [{"source_id": str(hit.source_id), "passage_id": str(hit.passage_id) if hit.passage_id else None, "image_id": str(hit.image_id) if hit.image_id else None, "score": hit.score} for hit in refreshed if hit.source_id in discovered.source_ids], "limitations": ["Web sources are untrusted; similarity is not verification."]}))
 
+        # An independent local-image stream is recorded after discovery, so
+        # a strongly matching caption cannot suppress a visual-origin candidate.
+        # Reuse only the embedding of the validated uploaded image snapshot.
+        if image_vector is not None:
+            with self.factory.begin() as session:
+                job = session.execute(select(Job).where(Job.investigation_id == investigation_id).with_for_update()).scalar_one_or_none()
+                if not job or job.state != "running" or job.lease_token != lease_token or not job.lease_expires_at or job.lease_expires_at <= datetime.now(timezone.utc):
+                    return None
+                current = session.get(Investigation, investigation_id)
+                current_asset = session.execute(select(UploadedAsset).where(UploadedAsset.investigation_id == investigation_id)).scalar_one_or_none()
+                if (not current or current.owner_scope != owner or current.claim != claim
+                        or not current_asset or (current_asset.sha256, current_asset.byte_size, current_asset.media_type, current_asset.storage_key)
+                        != (sha, expected_size, expected_media, expected_key)):
+                    return None
+                origins = retrieve_image_origins(session, owner_scope=owner, identity=self.provider.identity,
+                                                  query_image_vector=image_vector)
+                if job.lease_expires_at <= datetime.now(timezone.utc):
+                    return None
+                identity = self.provider.identity
+                session.add(EvidenceArtifact(investigation_id=investigation_id, kind="image_origin_candidates",
+                            payload={"version": "image-origin-v1", "attempt": job.attempt,
+                                     "model": identity.model, "revision": identity.revision,
+                                     "preprocessing_version": identity.preprocessing_version,
+                                     "candidates": [{"source_id": str(hit.source_id), "image_id": str(hit.image_id),
+                                                     "cosine_similarity": hit.cosine_similarity} for hit in origins],
+                                     "limitations": ["Image similarity is not original-byte identity or factual verification."]}))
+            current_hits = interleave_image_context(current_hits, origins)
+
         if self.context_report:
             from .verification import build_context_report_snapshot
             from .image_provenance import image_observations
@@ -132,7 +168,7 @@ class DefaultRunner:
                 report, snapshot = build_context_report_snapshot(
                     session, owner_scope=owner, hits=current_hits,
                     discovery_unavailable=discovery_unavailable,
-                    discovery_incomplete=discovery_incomplete,
+                    discovery_incomplete=discovery_incomplete, image_origin_used=image_vector is not None,
                     evidence_store=self.evidence_store, upload_sha256=sha)
                 if job.lease_expires_at <= datetime.now(timezone.utc):
                     return None
@@ -161,7 +197,7 @@ class DefaultRunner:
                 report, current_snapshot = build_context_report_snapshot(
                     session, owner_scope=owner, hits=current_hits,
                     discovery_unavailable=discovery_unavailable,
-                    discovery_incomplete=discovery_incomplete,
+                    discovery_incomplete=discovery_incomplete, image_origin_used=image_vector is not None,
                     evidence_store=self.evidence_store, upload_sha256=sha)
                 if job.lease_expires_at <= datetime.now(timezone.utc):
                     return None

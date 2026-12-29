@@ -19,7 +19,7 @@ MAX_CITATIONS = 10
 MAX_VERIFICATION_EVIDENCE = 20  # up to a passage and image per source
 MAX_EXCERPT = 600
 MAX_TITLE = 300
-MAX_CANDIDATES = 30  # stored + text web + image web retrieval, each with limit 10
+MAX_CANDIDATES = 40  # stored + text web + image web + independent image origins
 BASE_LIMITATIONS = (
     "No validated factual or visual verification provider is configured.",
     "Retrieved passages and captions are unverified context; similarity is not proof.",
@@ -70,7 +70,7 @@ class ResolvedCitation:
 
 def build_context_report_snapshot(session, *, owner_scope: str, hits: list[RetrievalHit],
                          discovery_unavailable: bool = False,
-                         discovery_incomplete: bool = False,
+                         discovery_incomplete: bool = False, image_origin_used: bool = False,
                          evidence_store=None, upload_sha256: str | None = None) -> tuple[dict, tuple[ResolvedCitation, ...]]:
     """Build a bounded, contract-shaped abstention from current-attempt hits.
 
@@ -88,6 +88,7 @@ def build_context_report_snapshot(session, *, owner_scope: str, hits: list[Retri
     seen_sources = set()
     seen_kinds = set()
     omitted = False
+    wikimedia_cited = False
     # Preserve current-attempt ranking/order and bound the total DB lookup count.
     for hit in hits[:MAX_CANDIDATES]:
         if len(snapshot) >= MAX_VERIFICATION_EVIDENCE:
@@ -142,6 +143,11 @@ def build_context_report_snapshot(session, *, owner_scope: str, hits: list[Retri
                 "relationship": "context",
             })
             seen_sources.add(source.id)
+            if (isinstance(source.provenance, dict)
+                    and source.provenance.get("discovery_provider") == "wikimedia"
+                    and isinstance(source.license_metadata, dict)
+                    and source.license_metadata.get("license") == "CC-BY-SA-4.0"):
+                wikimedia_cited = True
         integrity = ("not_applicable" if kind == "passage" else
                      compare_stored_image(evidence_store, storage_key=record.storage_key,
                                           recorded_sha256=record.content_hash, upload_sha256=upload_sha256))
@@ -156,6 +162,10 @@ def build_context_report_snapshot(session, *, owner_scope: str, hits: list[Retri
         seen_kinds.add(source_kind)
 
     limitations = list(BASE_LIMITATIONS)
+    if wikimedia_cited:
+        limitations.append("Wikipedia article excerpts: Wikipedia contributors, CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/); extracted and segmented. See linked revision and terms for attribution and exceptions.")
+    if image_origin_used:
+        limitations.append("Visual-origin candidates were retrieved independently of the claim; similarity does not establish identity.")
     if discovery_unavailable:
         limitations.append("At least one configured external discovery provider was unavailable.")
     if discovery_incomplete:
@@ -168,7 +178,10 @@ def build_context_report_snapshot(session, *, owner_scope: str, hits: list[Retri
     if omitted:
         limitations.append("Some candidates could not be safely resolved to current visible evidence.")
     if len(hits) > MAX_CANDIDATES or len(evidence) == MAX_CITATIONS:
-        limitations.append("Only a bounded selection of retrieved context is shown.")
+        if omitted:
+            limitations[-1] += " Only a bounded selection of retrieved context is shown."
+        else:
+            limitations.append("Only a bounded selection of retrieved context is shown.")
     summary = (
         "Potentially relevant context was retrieved, but it has not been factually or visually verified."
         if evidence else

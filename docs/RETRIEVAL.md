@@ -58,3 +58,33 @@ filtering only; they do not measure real-world retrieval quality.
 There is no approximate index. Candidate limits are bounded, so a source with
 many distinct passages can still reduce result diversity.
 Similarity does not establish factual support.
+
+## Independent image-origin candidates
+
+When the existing opt-in local image-query worker path is enabled, it now
+also searches image embeddings independently of claim text. The PostgreSQL
+query keeps the nearest compatible stored image per visible source before
+applying the bounded candidate limit; ties sort deterministically by image,
+cache and source IDs. Incompatible model/revision/preprocessing/modality, stale embedding content hashes, and another owner's private records are excluded. The score is cosine similarity,
+not the existing hybrid reciprocal-rank score, a confidence or a verdict.
+
+Once discovery is complete, the current worker attempt records a separate
+`image_origin_candidates` artifact under its checked lease, with model
+identity, attempt, source/image IDs and cosine similarities. The job lease
+and captured owner/upload metadata are checked before retrieval; the lease
+is checked again after the query. The image embedding comes from the same
+decoded snapshot already verified against the uploaded asset. No other image
+is sent to inference. This does not enable external image search.
+
+The existing stored/fused and web retrieval artifacts remain unchanged.
+For opt-in context reporting, the worker interleaves the fused and independent
+image streams, removes identical records, and prefers the independent nearest
+image over a different fused image from the same source. The bounded report
+continues resolving candidates against current visible records, checking actual
+original bytes and abstaining. A nearby vector is never proof of original
+byte identity, scene/date/location or claim truth. Public report format is
+unchanged; a limitation explicitly distinguishes independent visual
+candidates. No image query means the original text path remains unchanged.
+
+The source-grouped exact query may be expensive on a large corpus; ANN
+indexing and representative latency/quality evaluation remain pending.

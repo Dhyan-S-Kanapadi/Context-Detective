@@ -68,3 +68,43 @@ def test_wikimedia_explicitly_selected_needs_no_paid_key():
     settings["CONTEXT_DETECTIVE_TEXT_SEARCH_PROVIDER"]="unknown"
     with pytest.raises(ValueError,match="unsupported text-search provider"):
         validate_worker_configuration(settings)
+
+
+def offline_environment():
+    return {
+        "DATABASE_URL": "configured",
+        "CONTEXT_DETECTIVE_OFFLINE_EVIDENCE_ENABLED": "true",
+        "CONTEXT_DETECTIVE_STORED_RETRIEVAL_ENABLED": "true",
+        "CONTEXT_DETECTIVE_IMAGE_QUERY_ENABLED": "true",
+        "CONTEXT_DETECTIVE_CONTEXT_REPORT_ENABLED": "true",
+        "CONTEXT_DETECTIVE_LOCAL_NLI_ENABLED": "true",
+        "CONTEXT_DETECTIVE_LOCAL_OCR_ENABLED": "true",
+        "CONTEXT_DETECTIVE_UPLOAD_DIRECTORY": "/uploads",
+        "CONTEXT_DETECTIVE_EVIDENCE_DIRECTORY": "/evidence",
+        "CONTEXT_DETECTIVE_VERIFIED_CLIP_CACHE": "/models/clip-cache",
+        "CONTEXT_DETECTIVE_NLI_MODEL_DIRECTORY": "/models/nli",
+        "HF_HUB_OFFLINE": "1",
+        "TRANSFORMERS_OFFLINE": "1",
+    }
+
+
+def test_complete_offline_worker_configuration():
+    validate_worker_configuration(offline_environment())
+
+
+@pytest.mark.parametrize("flag", ["WEB_DISCOVERY", "IMAGE_DISCOVERY"])
+def test_offline_worker_rejects_external_discovery(flag):
+    with pytest.raises(ValueError, match="prohibits external discovery"):
+        validate_worker_configuration(offline_environment() | {
+            "CONTEXT_DETECTIVE_" + flag + "_ENABLED": "true"})
+
+
+@pytest.mark.parametrize("key", ["HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE",
+                                 "CONTEXT_DETECTIVE_VERIFIED_CLIP_CACHE",
+                                 "CONTEXT_DETECTIVE_EVIDENCE_DIRECTORY",
+                                 "CONTEXT_DETECTIVE_LOCAL_OCR_ENABLED"])
+def test_offline_worker_refuses_missing_or_disabled_dependencies(key):
+    env = offline_environment()
+    del env[key]
+    with pytest.raises(ValueError):
+        validate_worker_configuration(env)

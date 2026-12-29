@@ -19,15 +19,11 @@ from .verification_proposal import (
     MAX_CITATIONS_PER_CHECK, VerificationInput, VerificationUnavailable, VerifierIdentity,
 )
 
-MODEL = "cross-encoder/nli-deberta-v3-xsmall"
-REVISION = "a150876415327c80daeff35ca6f68f5ed8cf5c24"
-MODEL_FILE = "onnx/model_quint8_avx2.onnx"
-MODEL_SHA256 = "21b14751a95520953bfcc607ceeb617de7cbeaeb6d60f4c8966716c743985337"
-FILES = {
-    "config.json": ("8d9f07bf7ba54a6fc3b1962483056f94c39dcf188db4cf61843e1c88f94b2342", 64_000),
-    "tokenizer.json": ("5124ef2ead1a10a717703bc436de7f353da76d6340e4587719b42b1693707964", 16_000_000),
-    MODEL_FILE: (MODEL_SHA256, 87_377_068),
-}
+from .pinned_models import (
+    NLI_MODEL as MODEL, NLI_REVISION as REVISION, NLI_MODEL_FILE as MODEL_FILE,
+    NLI_MODEL_SHA256 as MODEL_SHA256, NLI_FILES as FILES,
+)
+
 LABELS = ("contradiction", "entailment", "neutral")
 MAX_TOKENS = 512
 

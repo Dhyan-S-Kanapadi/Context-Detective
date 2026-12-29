@@ -10,9 +10,9 @@ not a check of factual truth or image authenticity.
 
 Install Tesseract 5 and English language data on the worker computer using its
 [official installation guidance](https://tesseract-ocr.github.io/tessdoc/Installation.html).
-The current development Docker image does **not** include the binary or
-English data. A deployment/container image must explicitly provision them
-before enabling OCR. Ensure the ordinary stored-retrieval model cache and
+The ordinary development Docker image does **not** include the binary or
+English data. The explicit [offline evidence stack](LOCAL_EVIDENCE_STACK.md)
+installs these dependencies in its separate worker image. Ensure the ordinary stored-retrieval model cache and
 configuration are available, and enable:
 
 ```powershell

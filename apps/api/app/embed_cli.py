@@ -36,7 +36,13 @@ def main(argv=None):
             cache_ids = select(EvidenceEmbedding.cache_id).where((EvidenceEmbedding.passage_id.in_(passage_ids)) | (EvidenceEmbedding.image_id.in_(image_ids)))
             rows = session.execute(select(EmbeddingCache.model, EmbeddingCache.revision, EmbeddingCache.dimension, EmbeddingCache.modality).where(EmbeddingCache.id.in_(cache_ids)).distinct()).all()
         print(json.dumps([dict(row._mapping) for row in rows])); return 0
-    provider, store = ClipProvider(cache_folder=args.model_cache), EvidenceStore(args.storage_root, create=False)
+    offline = os.getenv("CONTEXT_DETECTIVE_OFFLINE_EVIDENCE_ENABLED", "false").lower() == "true"
+    verified_cache = os.getenv("CONTEXT_DETECTIVE_VERIFIED_CLIP_CACHE") if offline else None
+    if offline and (not verified_cache or os.getenv("HF_HUB_OFFLINE") != "1"
+                    or os.getenv("TRANSFORMERS_OFFLINE") != "1"):
+        parser.error("offline embedding requires the verified local cache and offline settings")
+    provider = ClipProvider(cache_folder=args.model_cache, verified_local_cache=verified_cache)
+    store = EvidenceStore(args.storage_root, create=False)
     with factory() as session:
         query = select(EvidenceSource.source_identity).where(EvidenceSource.visibility == args.visibility, EvidenceSource.owner_scope == args.owner)
         if args.source_identity: query = query.where(EvidenceSource.source_identity == args.source_identity)

@@ -1,0 +1,47 @@
+# Opt-in local development only. Prepare pinned models before starting.
+# docker compose -f compose.yaml -f compose.evidence.yaml up --build
+services:
+  db:
+    networks:
+      - default
+      - evidence_private
+
+  worker:
+    platform: linux/amd64
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile.evidence
+    environment:
+      CONTEXT_DETECTIVE_OFFLINE_EVIDENCE_ENABLED: "true"
+      CONTEXT_DETECTIVE_STORED_RETRIEVAL_ENABLED: "true"
+      CONTEXT_DETECTIVE_IMAGE_QUERY_ENABLED: "true"
+      CONTEXT_DETECTIVE_CONTEXT_REPORT_ENABLED: "true"
+      CONTEXT_DETECTIVE_LOCAL_NLI_ENABLED: "true"
+      CONTEXT_DETECTIVE_LOCAL_OCR_ENABLED: "true"
+      CONTEXT_DETECTIVE_WEB_DISCOVERY_ENABLED: "false"
+      CONTEXT_DETECTIVE_IMAGE_DISCOVERY_ENABLED: "false"
+      CONTEXT_DETECTIVE_EVIDENCE_DIRECTORY: /app/runtime/evidence
+      CONTEXT_DETECTIVE_VERIFIED_CLIP_CACHE: /app/models/clip-cache
+      CONTEXT_DETECTIVE_NLI_MODEL_DIRECTORY: /app/models/nli_deberta_xsmall
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      OMP_NUM_THREADS: "2"
+      MKL_NUM_THREADS: "2"
+    networks:
+      - evidence_private
+    volumes:
+      - context_detective_evidence:/app/runtime/evidence
+      - type: bind
+        source: ./models
+        target: /app/models
+        read_only: true
+        bind:
+          create_host_path: false
+
+networks:
+  evidence_private:
+    internal: true
+
+volumes:
+  context_detective_evidence:

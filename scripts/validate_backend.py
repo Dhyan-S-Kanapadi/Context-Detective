@@ -151,11 +151,12 @@ def run(args):
         password_file.unlink()
         command([*pgctl, "-l", cluster / "server.log", "-o",
                  f"-k '' -h 127.0.0.1 -p {port}", "-w", "start"], "pg-start")
-        def create_database(name):
+        def create_database(name, *, migrate=True):
             command([pg / "createdb", "-h", "127.0.0.1", "-p", port, "-U", "cd_validation", name],
                     name + "-create", add_env={"PGPASSWORD": password})
             url = f"postgresql+psycopg://cd_validation:{password}@127.0.0.1:{port}/{name}"
-            command([sys.executable, "-c", migration], name + "-migrate", add_env={"DATABASE_URL": url})
+            if migrate:
+                command([sys.executable, "-c", migration], name + "-migrate", add_env={"DATABASE_URL": url})
             return url
         test_url = create_database("context_validation")
         report = output / "regression.xml"
@@ -180,6 +181,14 @@ def run(args):
             raise ValueError("stopped worker must not be ready")
         summary.update({"compose_config": "passed", "process_smoke": smoke,
                         "worker_after_shutdown": "not ready"})
+        if args.recovery_drill:
+            recovery_source = create_database("context_recovery_source")
+            recovery_target = create_database("context_recovery_restored", migrate=False)
+            command([sys.executable, "tests/recovery_drill.py", "--pg-bin", pg,
+                     "--work-dir", output / "recovery", "--confirm-disposable"], "recovery-result",
+                    add_env={"DATABASE_URL": recovery_source,
+                             "RECOVERY_RESTORE_DATABASE_URL": recovery_target}, timeout=240)
+            summary["recovery_drill"] = json.loads((output / "recovery-result.log").read_text())
     finally:
         # Stop only the newly initialized data directory, never a caller's DB.
         # Preserve its private directory if shutdown fails; never delete a live cluster.
@@ -197,6 +206,8 @@ def main():
     parser.add_argument("--pg-bin", required=True, help="PostgreSQL 16 bin directory with pgvector installed")
     parser.add_argument("--compose-bin", help="standalone Compose v2 executable; default docker compose")
     parser.add_argument("--output", required=True, help="new directory for synthetic check results")
+    parser.add_argument("--recovery-drill", action="store_true",
+                        help="also exercise a paired quiesced synthetic database and storage restore")
     args = parser.parse_args()
     # Convert SIGTERM to a normal exception so the private cluster is cleaned.
     def interrupt(signum, frame):

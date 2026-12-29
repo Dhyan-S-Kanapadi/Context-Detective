@@ -52,6 +52,11 @@ Force-killing the launcher may prevent cleanup; inspect only the throwaway
 cluster before manually stopping it. A nonzero exit or missing summary is a
 failed check, not a pass.
 
+Optionally add `--recovery-drill` to the same command to verify a paired logical
+database and synthetic original-file restore. It creates two additional disposable
+databases and checks restored citations, queued work and storage integrity. See
+[RECOVERY_DRILL.md](RECOVERY_DRILL.md).
+
 ## What this does not prove
 
 A passing run is a backend integration check, not a deployment. The four

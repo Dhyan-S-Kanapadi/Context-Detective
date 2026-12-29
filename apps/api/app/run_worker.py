@@ -4,7 +4,8 @@ import math
 import signal
 import time
 import threading
-from .db import session_factory
+from sqlalchemy.exc import SQLAlchemyError
+from .db import runtime_session_factory as session_factory
 from .worker import DefaultRunner, claim_job, finish_job, renew_job_lease
 
 
@@ -231,7 +232,16 @@ def main():
         runner = DefaultRunner(factory, ClipProvider(cache_folder=os.getenv("HF_HOME"), verified_local_cache=os.environ["CONTEXT_DETECTIVE_VERIFIED_CLIP_CACHE"] if offline else None), os.environ["CONTEXT_DETECTIVE_UPLOAD_DIRECTORY"], discovery, store, use_image_query=os.getenv("CONTEXT_DETECTIVE_IMAGE_QUERY_ENABLED", "false").lower() == "true", image_discovery=image_discovery, context_report=os.getenv("CONTEXT_DETECTIVE_CONTEXT_REPORT_ENABLED", "false").lower() == "true", verification_provider=verification_provider, ocr_provider=ocr_provider)
     if offline and not shutdown_requested:
         print("Offline evidence worker ready (pinned CLIP/NLI and local OCR; discovery disabled).", flush=True)
-    run_worker_loop(factory, runner, lambda: shutdown_requested, poll_seconds=poll_seconds)
+    try:
+        run_worker_loop(factory, runner, lambda: shutdown_requested, poll_seconds=poll_seconds)
+    except SQLAlchemyError:
+        # A failed claim/finish may have committed. Leave the lease fencing
+        # unchanged; fail for the supervisor instead of exposing DB details
+        # or blindly replaying a transaction with an uncertain outcome.
+        logging.error("Worker database operation failed; restart required")
+        raise SystemExit(1) from None
+    finally:
+        factory.kw["bind"].dispose()
     logging.warning("Worker stopped accepting jobs and finished its drain")
 
 

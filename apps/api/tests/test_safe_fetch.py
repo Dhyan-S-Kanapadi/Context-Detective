@@ -32,7 +32,8 @@ def test_fetch_pins_public_dns_and_bounds_response():
     target = []
     result = fetch_source("https://example.test/a?q=1", resolver=resolver(["93.184.216.34"]), connection_factory=lambda host, ip, timeout: (target.append((host, ip, timeout)) or connection))
     assert result.body == b"hello" and result.content_type == "text/plain"
-    assert target == [("example.test", "93.184.216.34", 10.0)] and connection.closed
+    assert target[0][:2] == ("example.test", "93.184.216.34")
+    assert 0 < target[0][2] <= 10.0 and connection.closed
     assert connection.requested[0] == ("GET", "/a?q=1")
 
 
@@ -63,9 +64,34 @@ def test_redirect_is_not_followed():
 
 def test_slow_body_is_stopped_at_deadline(monkeypatch):
     import app.safe_fetch as safe_fetch
-    times = iter([0.0, 0.1, 11.0])
+    times = iter([0.0, 0.0, 0.0, 0.0, 0.1, 11.0])
     monkeypatch.setattr(safe_fetch.time, "monotonic", lambda: next(times))
     connection = Connection(Response(b"x" * 100_000))
     with pytest.raises(FetchRejected, match="deadline"):
         fetch_source("https://example.test/", resolver=resolver(["93.184.216.34"]), connection_factory=lambda *_: connection)
     assert connection.closed
+
+
+def test_dns_time_counts_towards_fetch_budget(monkeypatch):
+    import app.safe_fetch as safe_fetch
+    times = iter([0.0, 11.0])
+    monkeypatch.setattr(safe_fetch.time, "monotonic", lambda: next(times))
+    with pytest.raises(FetchRejected, match="deadline"):
+        fetch_source("https://example.test/", resolver=resolver(["93.184.216.34"]),
+                     connection_factory=lambda *_: pytest.fail("connection must not start"))
+
+
+def test_request_time_reduces_header_timeout(monkeypatch):
+    import app.safe_fetch as safe_fetch
+    times = iter([0.0, 2.0, 5.0, 6.0, 6.0])
+    monkeypatch.setattr(safe_fetch.time, "monotonic", lambda: next(times))
+    class Sock:
+        def __init__(self): self.timeouts = []
+        def settimeout(self, value): self.timeouts.append(value)
+    connection = Connection(Response(b""))
+    connection.sock = Sock()
+    timeouts = []
+    fetch_source("https://example.test/", resolver=resolver(["93.184.216.34"]),
+                 connection_factory=lambda host, ip, timeout: (timeouts.append(timeout) or connection))
+    assert timeouts == [8.0]
+    assert connection.sock.timeouts == [5.0, 4.0]

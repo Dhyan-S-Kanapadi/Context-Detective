@@ -4,7 +4,8 @@ import ipaddress
 import socket
 import ssl
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 MAX_SOURCE_BYTES = 2_000_000
@@ -19,6 +20,7 @@ class FetchedSource:
     url: str
     content_type: str
     body: bytes
+    fetched_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
 
 def public_addresses(hostname: str, resolver=socket.getaddrinfo) -> list[str]:
@@ -59,6 +61,14 @@ def fetch_source(url: str, *, resolver=socket.getaddrinfo, connection_factory=_P
     """
     if not isinstance(url, str) or len(url) > 4096 or not 0 < timeout <= 30:
         raise FetchRejected("invalid URL or timeout")
+    deadline = time.monotonic() + timeout
+
+    def remaining_time():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise FetchRejected("source fetch deadline exceeded")
+        return remaining
+
     try:
         parsed = urlsplit(url)
         hostname = parsed.hostname
@@ -71,10 +81,14 @@ def fetch_source(url: str, *, resolver=socket.getaddrinfo, connection_factory=_P
         path = parsed.path or "/"
         if parsed.query:
             path += "?" + parsed.query
-        connection = connection_factory(hostname, address, timeout)
+        connection = connection_factory(hostname, address, remaining_time())
         try:
             connection.request("GET", path, headers={"Host": hostname, "Accept": "text/html,text/plain", "Accept-Encoding": "identity", "User-Agent": "ContextDetective/1.0"})
+            remaining = remaining_time()
+            if getattr(connection, "sock", None) is not None:
+                connection.sock.settimeout(remaining)
             response = connection.getresponse()
+            remaining_time()
             if response.status != 200:
                 raise FetchRejected("source returned a non-200 response; redirects are not followed")
             if response.getheader("Content-Encoding", "identity").lower() not in ("", "identity"):
@@ -82,12 +96,9 @@ def fetch_source(url: str, *, resolver=socket.getaddrinfo, connection_factory=_P
             content_type = response.getheader("Content-Type", "").split(";", 1)[0].strip().lower()
             if content_type not in {"text/html", "text/plain"}:
                 raise FetchRejected("source must return HTML or plain text")
-            deadline = time.monotonic() + timeout
             chunks, size = [], 0
             while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise FetchRejected("source body read deadline exceeded")
+                remaining = remaining_time()
                 if getattr(connection, "sock", None) is not None:
                     connection.sock.settimeout(remaining)
                 chunk = response.read1(min(65536, MAX_SOURCE_BYTES + 1 - size))

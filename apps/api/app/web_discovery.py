@@ -24,6 +24,17 @@ class DiscoveryUnavailable(RuntimeError):
     """Provider failure without exposing credentials or provider response bodies."""
 
 
+def valid_lead_url(url: str) -> bool:
+    """Filter unfetchable provider output; safe fetch still validates DNS."""
+    if not isinstance(url, str) or len(url) > 4096 or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in url):
+        return False
+    try:
+        parsed = urlsplit(url)
+        return bool(parsed.scheme == "https" and parsed.hostname and not parsed.username and not parsed.password and parsed.port in (None, 443))
+    except ValueError:
+        return False
+
+
 class TavilySearch:
     def __init__(self, api_key: str, *, timeout: float = 10.0, opener=None):
         if not api_key or not 0 < timeout <= 30:
@@ -46,15 +57,16 @@ class TavilySearch:
         except Exception:
             raise DiscoveryUnavailable("text discovery provider unavailable") from None
         leads, seen = [], set()
-        for item in data["results"][:limit]:
+        for item in data["results"]:
             if not isinstance(item, dict):
                 continue
             url, title, snippet = item.get("url"), item.get("title"), item.get("content", "")
             if not all(isinstance(value, str) for value in (url, title, snippet)):
                 continue
-            parsed = urlsplit(url)
-            if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or url in seen:
+            if not valid_lead_url(url) or url in seen:
                 continue
             seen.add(url)
             leads.append(DiscoveryLead(url=url, title=title[:500], snippet=snippet[:4000]))
+            if len(leads) >= limit:
+                break
         return leads

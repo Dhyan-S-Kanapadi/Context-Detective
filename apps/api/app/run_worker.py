@@ -10,16 +10,47 @@ def validate_worker_configuration(env):
     """Validate opt-in settings before loading models or processing jobs."""
     stored = env.get("CONTEXT_DETECTIVE_STORED_RETRIEVAL_ENABLED", "false").lower() == "true"
     web = env.get("CONTEXT_DETECTIVE_WEB_DISCOVERY_ENABLED", "false").lower() == "true"
+    image_query = env.get("CONTEXT_DETECTIVE_IMAGE_QUERY_ENABLED", "false").lower() == "true"
+    image_discovery = env.get("CONTEXT_DETECTIVE_IMAGE_DISCOVERY_ENABLED", "false").lower() == "true"
+    context_report = env.get("CONTEXT_DETECTIVE_CONTEXT_REPORT_ENABLED", "false").lower() == "true"
+    local_nli = env.get("CONTEXT_DETECTIVE_LOCAL_NLI_ENABLED", "false").lower() == "true"
+    if local_nli and not context_report:
+        raise ValueError("local NLI requires context reports to be enabled")
+    if context_report and not stored:
+        raise ValueError("context report requires stored retrieval to be enabled")
     if web and not stored:
         raise ValueError("web discovery requires stored retrieval to be enabled")
+    if image_query and not stored:
+        raise ValueError("image query requires stored retrieval to be enabled")
+    if image_discovery and not stored:
+        raise ValueError("image discovery requires stored retrieval to be enabled")
     required = ["DATABASE_URL"]
     if stored:
         required.append("CONTEXT_DETECTIVE_UPLOAD_DIRECTORY")
+    if local_nli:
+        required.append("CONTEXT_DETECTIVE_NLI_MODEL_DIRECTORY")
     if web:
-        required.extend(["TAVILY_API_KEY", "CONTEXT_DETECTIVE_EVIDENCE_DIRECTORY"])
+        required.append("TAVILY_API_KEY")
+    if image_discovery:
+        required.append("SERPAPI_API_KEY")
+    if web or image_discovery:
+        required.append("CONTEXT_DETECTIVE_EVIDENCE_DIRECTORY")
     missing = [name for name in required if not env.get(name, "").strip()]
     if missing:
         raise ValueError("missing worker configuration: " + ", ".join(missing))
+
+
+def build_public_image_discovery(factory, store, provider):
+    """Build an opt-in callback; no authorization means no provider request."""
+    from .discovery_service import discover_public_image_and_ingest
+    from .image_search_authorization import authorized_public_image_for_lease
+    def discover(owner, investigation_id, token):
+        image_url = authorized_public_image_for_lease(factory, investigation_id, owner, token)
+        if image_url is None:
+            return None
+        return discover_public_image_and_ingest(image_url, owner_scope=owner, image_provider=provider,
+                                                factory=factory, store=store, lease=(investigation_id, token))
+    return discover
 
 
 def main():
@@ -29,16 +60,28 @@ def main():
     if os.getenv("CONTEXT_DETECTIVE_STORED_RETRIEVAL_ENABLED", "false").lower() == "true":
         from .embeddings import ClipProvider
         discovery = None
+        image_discovery = None
         store = None
-        if os.getenv("CONTEXT_DETECTIVE_WEB_DISCOVERY_ENABLED", "false").lower() == "true":
-            from .discovery_service import discover_and_ingest
+        web_enabled = os.getenv("CONTEXT_DETECTIVE_WEB_DISCOVERY_ENABLED", "false").lower() == "true"
+        image_enabled = os.getenv("CONTEXT_DETECTIVE_IMAGE_DISCOVERY_ENABLED", "false").lower() == "true"
+        evidence_dir = os.getenv("CONTEXT_DETECTIVE_EVIDENCE_DIRECTORY", "").strip()
+        if evidence_dir:
             from .evidence_storage import EvidenceStore
+            store = EvidenceStore(evidence_dir, create=web_enabled or image_enabled)
+        if web_enabled:
+            from .discovery_service import discover_and_ingest
             from .web_discovery import TavilySearch
             search = TavilySearch(os.environ["TAVILY_API_KEY"])
-            store = EvidenceStore(os.environ["CONTEXT_DETECTIVE_EVIDENCE_DIRECTORY"])
             def discovery(query, owner, investigation_id, token):
                 return discover_and_ingest(query, owner_scope=owner, search_provider=search, factory=factory, store=store, lease=(investigation_id, token))
-        runner = DefaultRunner(factory, ClipProvider(cache_folder=os.getenv("HF_HOME")), os.environ["CONTEXT_DETECTIVE_UPLOAD_DIRECTORY"], discovery, store)
+        if image_enabled:
+            from .image_discovery import SerpApiLens
+            image_discovery = build_public_image_discovery(factory, store, SerpApiLens(os.environ["SERPAPI_API_KEY"]))
+        verification_provider = None
+        if os.getenv("CONTEXT_DETECTIVE_LOCAL_NLI_ENABLED", "false").lower() == "true":
+            from .local_nli import LocalNliProvider
+            verification_provider = LocalNliProvider(os.environ["CONTEXT_DETECTIVE_NLI_MODEL_DIRECTORY"])
+        runner = DefaultRunner(factory, ClipProvider(cache_folder=os.getenv("HF_HOME")), os.environ["CONTEXT_DETECTIVE_UPLOAD_DIRECTORY"], discovery, store, use_image_query=os.getenv("CONTEXT_DETECTIVE_IMAGE_QUERY_ENABLED", "false").lower() == "true", image_discovery=image_discovery, context_report=os.getenv("CONTEXT_DETECTIVE_CONTEXT_REPORT_ENABLED", "false").lower() == "true", verification_provider=verification_provider)
     while True:
         with factory() as session:
             claimed = claim_job(session)
@@ -62,8 +105,8 @@ def main():
         try:
             report, error = runner.run(investigation_id, token)
         except Exception:
-            logging.exception("Stored retrieval processing failed")
-            report, error = None, {"code": "pipeline_not_implemented", "message": "Processing is not available yet."}
+            logging.exception("Investigation processing failed")
+            report, error = None, {"code": "processing_failed", "message": "Investigation processing failed."}
         finally:
             stop_heartbeat.set()
             heartbeat_thread.join(timeout=5)

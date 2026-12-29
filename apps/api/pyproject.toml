@@ -31,6 +31,11 @@ embeddings = [
   "sentence-transformers>=5.0,<6.0",
 ]
 
+local-nli = [
+  "onnxruntime>=1.19,<2.0",
+  "tokenizers>=0.20,<1.0",
+]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

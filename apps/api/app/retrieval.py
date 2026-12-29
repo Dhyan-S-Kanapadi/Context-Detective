@@ -23,7 +23,7 @@ class RetrievalHit:
     score: float
 
 
-def retrieve_evidence(session, *, owner_scope: str | None, identity: EmbeddingIdentity, query_vector, query_text: str = "", limit: int = 10) -> list[RetrievalHit]:
+def retrieve_evidence(session, *, owner_scope: str | None, identity: EmbeddingIdentity, query_vector, query_text: str = "", limit: int = 10, query_image_vector=None) -> list[RetrievalHit]:
     """Rank visible passages and images with reciprocal-rank fusion.
 
     A trusted caller supplies owner_scope. Public records are visible to all;
@@ -34,6 +34,7 @@ def retrieve_evidence(session, *, owner_scope: str | None, identity: EmbeddingId
     if identity.dimension != 512:
         raise ValueError("retrieval requires 512-dimensional embeddings")
     vector = validate_vector(query_vector, identity.dimension)
+    image_vector = validate_vector(query_image_vector, identity.dimension) if query_image_vector is not None else None
     visible = EvidenceSource.visibility == "public"
     if owner_scope:
         visible = or_(visible, and_(EvidenceSource.visibility == "private", EvidenceSource.owner_scope == owner_scope))
@@ -51,22 +52,31 @@ def retrieve_evidence(session, *, owner_scope: str | None, identity: EmbeddingId
                 rank[key] = [row, 0.0]
             rank[key][1] += 1.0 / (RRF_K + len(seen))
 
-    distance = EmbeddingCache.vector.cosine_distance(vector)
     compatible = and_(EmbeddingCache.model == identity.model, EmbeddingCache.revision == identity.revision, EmbeddingCache.preprocessing_version == identity.preprocessing_version, EmbeddingCache.dimension == identity.dimension)
-    passage_query = (select(EvidenceSource.id.label("source_id"), EvidencePassage.id.label("passage_id"), func.cast(None, EvidenceImage.id.type).label("image_id"), EvidenceSource.title, EvidenceSource.source_url, EvidencePassage.text.label("passage_text"), func.cast(None, EvidenceImage.caption.type).label("caption"))
-        .join(EvidencePassage, EvidencePassage.source_id == EvidenceSource.id)
-        .join(EvidenceEmbedding, EvidenceEmbedding.passage_id == EvidencePassage.id)
-        .join(EmbeddingCache, EmbeddingCache.id == EvidenceEmbedding.cache_id)
-        .where(visible, compatible, EmbeddingCache.modality == "text")
-        .order_by(distance, EvidencePassage.id).limit(candidate_limit))
-    image_query = (select(EvidenceSource.id.label("source_id"), func.cast(None, EvidencePassage.id.type).label("passage_id"), EvidenceImage.id.label("image_id"), EvidenceSource.title, EvidenceSource.source_url, func.cast(None, EvidencePassage.text.type).label("passage_text"), EvidenceImage.caption)
-        .join(EvidenceImage, EvidenceImage.source_id == EvidenceSource.id)
-        .join(EvidenceEmbedding, EvidenceEmbedding.image_id == EvidenceImage.id)
-        .join(EmbeddingCache, EmbeddingCache.id == EvidenceEmbedding.cache_id)
-        .where(visible, compatible, EmbeddingCache.modality == "image")
-        .order_by(distance, EvidenceImage.id).limit(candidate_limit))
+    def vector_queries(query):
+        distance = EmbeddingCache.vector.cosine_distance(query)
+        passages = (select(EvidenceSource.id.label("source_id"), EvidencePassage.id.label("passage_id"), func.cast(None, EvidenceImage.id.type).label("image_id"), EvidenceSource.title, EvidenceSource.source_url, EvidencePassage.text.label("passage_text"), func.cast(None, EvidenceImage.caption.type).label("caption"), distance.label("distance"), func.row_number().over(partition_by=EvidencePassage.id, order_by=(distance, EmbeddingCache.id)).label("record_rank"))
+            .join(EvidencePassage, EvidencePassage.source_id == EvidenceSource.id)
+            .join(EvidenceEmbedding, EvidenceEmbedding.passage_id == EvidencePassage.id)
+            .join(EmbeddingCache, EmbeddingCache.id == EvidenceEmbedding.cache_id)
+            .where(visible, compatible, EmbeddingCache.modality == "text").subquery())
+        images = (select(EvidenceSource.id.label("source_id"), func.cast(None, EvidencePassage.id.type).label("passage_id"), EvidenceImage.id.label("image_id"), EvidenceSource.title, EvidenceSource.source_url, func.cast(None, EvidencePassage.text.type).label("passage_text"), EvidenceImage.caption, distance.label("distance"), func.row_number().over(partition_by=EvidenceImage.id, order_by=(distance, EmbeddingCache.id)).label("record_rank"))
+            .join(EvidenceImage, EvidenceImage.source_id == EvidenceSource.id)
+            .join(EvidenceEmbedding, EvidenceEmbedding.image_id == EvidenceImage.id)
+            .join(EmbeddingCache, EmbeddingCache.id == EvidenceEmbedding.cache_id)
+            .where(visible, compatible, EmbeddingCache.modality == "image").subquery())
+        fields = ("source_id", "passage_id", "image_id", "title", "source_url", "passage_text", "caption")
+        passage_query = select(*(passages.c[name] for name in fields)).where(passages.c.record_rank == 1).order_by(passages.c.distance, passages.c.passage_id).limit(candidate_limit)
+        image_query = select(*(images.c[name] for name in fields)).where(images.c.record_rank == 1).order_by(images.c.distance, images.c.image_id).limit(candidate_limit)
+        return passage_query, image_query
+
+    passage_query, image_query = vector_queries(vector)
     add(session.execute(passage_query).all())
     add(session.execute(image_query).all())
+    if image_vector is not None:
+        passage_query, image_query = vector_queries(image_vector)
+        add(session.execute(passage_query).all())
+        add(session.execute(image_query).all())
     if query_text.strip():
         document = func.to_tsvector("english", EvidencePassage.text)
         terms = func.plainto_tsquery("english", query_text)

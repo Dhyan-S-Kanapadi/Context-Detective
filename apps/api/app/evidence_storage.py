@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import stat
 import uuid
 from pathlib import Path
 from PIL import Image, UnidentifiedImageError
@@ -70,10 +71,30 @@ class EvidenceStore:
     def read(self, key: str) -> bytes:
         if not key.startswith("original/"):
             raise ValueError("invalid storage key")
-        path = (self.root / key).resolve()
+        try:
+            path = (self.root / key).resolve()
+        except (RuntimeError, OSError) as exc:
+            raise ValueError("invalid storage key") from exc
         if self.root not in path.parents:
             raise ValueError("invalid storage key")
-        return path.read_bytes()
+        # Refuse directories, devices and oversized originals. O_NONBLOCK
+        # avoids waiting on a replaced FIFO on supported platforms; the
+        # descriptor is checked again after opening. Evidence storage is a
+        # trusted local directory, not a sandbox for hostile local writers.
+        if not path.is_file():
+            raise FileNotFoundError("evidence original is unavailable")
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+        descriptor = os.open(path, flags)
+        with os.fdopen(descriptor, "rb") as source:
+            info = os.fstat(source.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError("evidence original is not a regular file")
+            if info.st_size > MAX_BYTES:
+                raise ValueError("evidence file exceeds 10 MiB")
+            data = source.read(MAX_BYTES + 1)
+            if len(data) > MAX_BYTES:
+                raise ValueError("evidence file exceeds 10 MiB")
+            return data
 
     def compensate(self, key: str | None, staged: Path | None) -> None:
         if staged: staged.unlink(missing_ok=True)

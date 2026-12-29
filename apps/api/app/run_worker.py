@@ -24,12 +24,15 @@ def validate_worker_configuration(env):
         raise ValueError("image query requires stored retrieval to be enabled")
     if image_discovery and not stored:
         raise ValueError("image discovery requires stored retrieval to be enabled")
+    text_provider = env.get("CONTEXT_DETECTIVE_TEXT_SEARCH_PROVIDER", "tavily")
+    if text_provider not in {"tavily", "wikimedia"}:
+        raise ValueError("unsupported text-search provider")
     required = ["DATABASE_URL"]
     if stored:
         required.append("CONTEXT_DETECTIVE_UPLOAD_DIRECTORY")
     if local_nli:
         required.append("CONTEXT_DETECTIVE_NLI_MODEL_DIRECTORY")
-    if web:
+    if web and text_provider == "tavily":
         required.append("TAVILY_API_KEY")
     if image_discovery:
         required.append("SERPAPI_API_KEY")
@@ -38,6 +41,47 @@ def validate_worker_configuration(env):
     missing = [name for name in required if not env.get(name, "").strip()]
     if missing:
         raise ValueError("missing worker configuration: " + ", ".join(missing))
+
+
+def build_text_discovery(factory, store, provider, *, provider_name="tavily", limit=5):
+    """Global worker opt-in is not consent to disclose an individual claim."""
+    from .discovery_service import discover_and_ingest
+    from .text_search_authorization import text_search_authorized_for_lease
+    from .safe_fetch import FetchRejected, fetch_source
+
+    def discover(query, owner, investigation_id, token):
+        def authorized():
+            return text_search_authorized_for_lease(
+                factory, investigation_id, owner, token, provider_name, query)
+        if not authorized():
+            return None
+
+        class AuthorizedSearch:
+            def search(self, outbound_query, *, limit):
+                # Recheck immediately before invoking the real provider.
+                if outbound_query != query or not authorized():
+                    return []
+                if provider_name == "wikimedia":
+                    leads = provider.search(outbound_query, limit=limit, permit=authorized)
+                else:
+                    leads = provider.search(outbound_query, limit=limit)
+                # Consent is provider-specific; never ingest a cross-provider lead.
+                return [lead for lead in leads if lead.provider == provider_name]
+
+        def authorized_fetch(url):
+            if not authorized():
+                raise FetchRejected("text discovery authorization no longer valid")
+            if provider_name == "wikimedia":
+                from .wikimedia_discovery import revision_id
+                revision_id(url)
+                return provider.fetch_revision(url,permit=authorized)
+            return fetch_source(url)
+
+        return discover_and_ingest(
+            query, owner_scope=owner, search_provider=AuthorizedSearch(),
+            factory=factory, store=store, lease=(investigation_id, token),
+            fetch=authorized_fetch, limit=limit)
+    return discover
 
 
 def build_public_image_discovery(factory, store, provider):
@@ -69,11 +113,14 @@ def main():
             from .evidence_storage import EvidenceStore
             store = EvidenceStore(evidence_dir, create=web_enabled or image_enabled)
         if web_enabled:
-            from .discovery_service import discover_and_ingest
-            from .web_discovery import TavilySearch
-            search = TavilySearch(os.environ["TAVILY_API_KEY"])
-            def discovery(query, owner, investigation_id, token):
-                return discover_and_ingest(query, owner_scope=owner, search_provider=search, factory=factory, store=store, lease=(investigation_id, token))
+            text_provider = os.getenv("CONTEXT_DETECTIVE_TEXT_SEARCH_PROVIDER", "tavily")
+            if text_provider == "wikimedia":
+                from .wikimedia_discovery import WikimediaSearch
+                search = WikimediaSearch()
+            else:
+                from .web_discovery import TavilySearch
+                search = TavilySearch(os.environ["TAVILY_API_KEY"])
+            discovery = build_text_discovery(factory, store, search, provider_name=text_provider)
         if image_enabled:
             from .image_discovery import SerpApiLens
             image_discovery = build_public_image_discovery(factory, store, SerpApiLens(os.environ["SERPAPI_API_KEY"]))

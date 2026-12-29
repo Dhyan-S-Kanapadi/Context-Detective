@@ -55,3 +55,22 @@ def test_clip_dimension_fallback_validates_loaded_projection():
     for declared,projection in ((None,None),(None,768),(512,768),(768,512)):
         with pytest.raises(ValueError,match="512-dimensional"):
             clip_dimension(Model(declared,projection))
+
+
+def test_clip_rejects_oversized_direct_embedding_without_truncation():
+    class Tokenizer:
+        def __call__(self,text,**kwargs):
+            assert kwargs["truncation"] is False
+            return {"input_ids":list(range(len(text)+2))}
+    class Model:
+        def encode(self,*args,**kwargs):
+            pytest.fail("oversized text reached model")
+    provider=ClipProvider.__new__(ClipProvider)
+    provider.tokenizer=Tokenizer();provider.text_token_limit=5;provider._model=Model()
+    with pytest.raises(ValueError,match="oversized CLIP"):
+        provider.embed_texts(["four"])
+
+
+def test_finite_huge_vector_does_not_normalize_to_zeros():
+    result=validate_vector([1e200,1e200],2)
+    assert all(math.isclose(v,2**-.5) for v in result)

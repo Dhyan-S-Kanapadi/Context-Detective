@@ -114,3 +114,75 @@ See `docs/API_SAFETY.md`, `docs/VERIFICATION.md`, and
 `docs/VISUAL_RETRIEVAL_BENCHMARK.md` for exact configuration, measured
 results and limitations. No publication, merge or remote deployment was
 performed.
+
+## Follow-up checkpoint (2026-12-29 morning)
+
+The next fresh migration head is `0007_text_search_consent`; full regression
+now passes **388 tests** with both pinned real NLI models. Text discovery is
+blocked without exact per-investigation claim/provider authorization, including
+after revocation or claim edits. This is an operator-only testing flow; the
+frontend consent field and atomic user authorization still require contract
+coordination. See `docs/WEB_DISCOVERY.md`.
+
+A FEVER/ANLI-trained candidate improved prior validation accuracy from 55.7%
+to 68.7% and scored 67.0% on 300 new held-out examples. Its frozen strict
+rule admitted 13/300 correct with no observed false decisive proposal, but
+only 4.3% coverage. Neither the model nor threshold is approved for public
+decisions; no live provider or deployment was introduced.
+
+## Public evidence demonstration
+
+The optional free-source path uses no-key Wikimedia search with provider-specific
+claim consent, fixed revision URLs and source-byte/attribution checks. The
+actual public report remains `insufficient_evidence`; no new verdict type or
+frontend contract field was added.
+
+The reproducible offline public-evidence smoke uses the pinned NASA
+`as11-40-5927.jpg` preview from `evals/benchmarks/nasa_apollo_v1.json`,
+a captured [Lunar Module Eagle revision](https://en.wikipedia.org/w/index.php?oldid=1370208767)
+from Wikimedia's revision HTML endpoint (105,807 bytes, SHA-256
+`dd01a8efd7fd4a8efe2d90bde686d6c2bb6c1832bb0b96365f270bd62ca9bb3f`;
+article text attribution to Wikipedia contributors, CC BY-SA 4.0 with
+applicable exceptions), and the same hash-pinned CLIP and offline xsmall NLI
+models. No article or image bytes are committed. Use a newly migrated empty,
+loopback-only `context_smoke_*` database, new work directory, and from
+`apps/api` run:
+
+```bash
+python tests/public_evidence_worker_smoke.py \
+ --manifest ../../evals/benchmarks/nasa_apollo_v1.json \
+ --image-root ../../data/benchmarks/nasa-apollo/images \
+ --wiki-html /path/to/pinned-revision-capture.html \
+ --model-cache ../../models/clip-cache \
+ --nli-model ../../models/nli_deberta_xsmall \
+ --work-dir /path/to/new/results --confirm-disposable
+```
+
+A separate explicit live mode replaces `--wiki-html` with
+`--live-wikimedia --confirm-public-demo-query`. The script only sends its
+built-in public query "Lunar Module Eagle", not the user's claim or upload,
+and requests one result. It creates a queued investigation via the API,
+records the provider-specific consent, claims the job, uses real text/image
+embeddings and local NLI, persists original source bytes and the report,
+then reads it back through the API. The database and matching private
+storage remain together for inspection and must be discarded together.
+Do not run against production or any shared/occupied database.
+
+Measured 2026-12-29 morning: the offline captured-revision run and separate
+actual live provider run both completed with two citations, the NASA archive
+and the linked Wikimedia revision. The actual live run retrieved revision
+`1370208767`, verified the stored original article hash, confirmed NASA
+evidence image bytes matched the uploaded archive preview, created 32
+real CLIP cache rows, and persisted a real local NLI assessment. Public
+verdict remained `insufficient_evidence`. No private user query or paid
+provider was used. Generic direct DNS fetch could not resolve Wikimedia in
+the cloud test environment; the final fixed-host revision transport
+(with exact path and matching HTTPS response metadata) successfully used
+the environment's configured network path, without changing the general
+DNS-validated arbitrary-web fetch policy. Both model executions were local.
+Full fresh PostgreSQL regression at migration `0007_text_search_consent`:
+**411 passed**, two existing jsonschema warnings. The CLIP tokenizer
+reported a long untruncated input during pre-segmentation; individual
+segments were checked against its token budget before inference.
+This is a working narrow evidence-discovery workflow, not a factual-accuracy
+or load benchmark, nor a public production deployment.

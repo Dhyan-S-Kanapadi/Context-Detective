@@ -21,11 +21,20 @@ def ingest_web_source(factory, store, fetched, *, title: str, visibility: str, o
         raise ValueError("public or owner-scoped private visibility is required")
     if not isinstance(title, str) or not title.strip() or len(title) > 500:
         raise ValueError("title must be 1 to 500 characters")
-    if discovery_provider is not None and discovery_provider not in {"tavily", "serpapi_lens"}:
+    if discovery_provider is not None and discovery_provider not in {"tavily", "serpapi_lens", "wikimedia"}:
         raise ValueError("unsupported discovery provider")
+    source_url, license_metadata, extra_provenance = fetched.url, None, {}
+    if discovery_provider == "wikimedia":
+        from .wikimedia_discovery import revision_provenance
+        source_url, license_metadata, extra_provenance = revision_provenance(fetched,title)
+        title = title + " (Wikipedia contributors)"
     extracted = extract_source(fetched)
     identity = hashlib.sha256(fetched.url.encode("utf-8")).hexdigest()
     fingerprint = hashlib.sha256(json.dumps({"version": "web-source-v1", "url": fetched.url, "title": title, "body_sha256": extracted.original_sha256, "extraction": extracted.extraction_version, "chunking": CHUNKING_VERSION}, sort_keys=True).encode()).hexdigest()
+    if discovery_provider == "wikimedia":
+        fingerprint = hashlib.sha256(json.dumps(
+            {"content":fingerprint,"provider":discovery_provider,"license":license_metadata,
+             "revision":extra_provenance},sort_keys=True).encode()).hexdigest()
     lock_key = json.dumps([visibility, owner_scope, identity], separators=(",", ":"))
     with factory() as session:
         job = None
@@ -43,8 +52,9 @@ def ingest_web_source(factory, store, fetched, *, title: str, visibility: str, o
             staged, digest, _ = store.stage_bytes(fetched.body)
             key = store.finalize(staged, digest)
             staged = None
-            provenance = {"origin": "web", "article_storage_key": key, "article_sha256": digest, "content_type": fetched.content_type, "extraction_version": extracted.extraction_version, "fetched_at": fetched.fetched_at.isoformat(), "discovery_provider": discovery_provider}
-            item = SourceInput(fetched.url, title, fingerprint, visibility, owner_scope, identity, provenance=provenance)
+            provenance = {"origin": "web", "article_storage_key": key, "article_sha256": digest, "content_type": fetched.content_type, "extraction_version": extracted.extraction_version, "fetched_at": fetched.fetched_at.isoformat(), "discovery_provider": discovery_provider, **extra_provenance}
+            item = SourceInput(source_url, title, fingerprint, visibility, owner_scope, identity,
+                              license_metadata=license_metadata, provenance=provenance)
             passages = [(index, value, hashlib.sha256(value.encode()).hexdigest(), CHUNKING_VERSION) for index, value in enumerate(chunk_article(extracted.text))]
             def persist():
                 if job is not None and job.lease_expires_at <= datetime.now(timezone.utc):

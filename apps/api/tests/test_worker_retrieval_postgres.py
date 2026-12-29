@@ -278,7 +278,7 @@ def test_worker_embeds_and_records_discovered_private_source(tmp_path):
         session.add(UploadedAsset(investigation_id=investigation_id, storage_key="image.png", sha256=digest, media_type="image/png", byte_size=image.stat().st_size))
         source = EvidenceSource(source_identity=token, source_url="https://example.test/" + token, title="discovered", content_hash=digest, visibility="private", owner_scope=token)
         session.add(source); session.flush(); source_id = source.id
-        session.add(EvidencePassage(source_id=source.id, position=0, text="synthetic discovered evidence", content_hash=digest, chunking_version="test"))
+        session.add(EvidencePassage(source_id=source.id, position=0, text="synthetic discovered evidence", content_hash=hashlib.sha256(b"synthetic discovered evidence").hexdigest(), chunking_version="test"))
     try:
         discovery = lambda *args: DiscoveryResult((source_id,), 0, 0)
         runner = DefaultRunner(factory, provider, str(tmp_path), discovery, EvidenceStore(str(tmp_path / "evidence")))

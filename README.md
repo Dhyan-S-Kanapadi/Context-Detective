@@ -6,6 +6,8 @@ Status: local evidence-first backend beta. Public reports deliberately abstain; 
 
 For the optional offline CLIP/NLI/OCR worker on Windows or Linux, see [local evidence stack](docs/LOCAL_EVIDENCE_STACK.md).
 
+For the one-command Linux backend release check (fresh PostgreSQL, strict test skips, real process smoke and Compose rendering), see [isolated validation](docs/BACKEND_VALIDATION.md).
+
 ## Local foundation
 
 The lightweight default supports health and the investigation API/job foundation. Evidence worker features require explicit opt-in; the contract lives in `contracts/openapi.yaml`.

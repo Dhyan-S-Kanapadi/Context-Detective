@@ -1,5 +1,7 @@
 import os
 import logging
+import math
+import signal
 import time
 import threading
 from .db import session_factory
@@ -110,8 +112,86 @@ def build_public_image_discovery(factory, store, provider):
     return discover
 
 
+def worker_poll_seconds(env):
+    """Reject invalid intervals at startup, including NaN and infinity."""
+    try:
+        interval = float(env.get("CONTEXT_DETECTIVE_WORKER_POLL_SECONDS", "2"))
+    except (TypeError, ValueError):
+        raise ValueError("worker poll interval must be between 0.05 and 60 seconds") from None
+    if not math.isfinite(interval) or not 0.05 <= interval <= 60:
+        raise ValueError("worker poll interval must be between 0.05 and 60 seconds")
+    return interval
+
+
+def run_worker_loop(factory, runner, should_stop, *, poll_seconds=2, heartbeat_seconds=15):
+    """Drain a claimed job on shutdown; never deliberately abandon its lease.
+
+    The signal handler only sets a flag. Signals arriving during a claim
+    transaction may leave one already-claimed job to drain. Forced process
+    death leaves the lease to expire; a replacement worker can reclaim it.
+    """
+    while not should_stop():
+        with factory() as session:
+            claimed = claim_job(session)
+        if not claimed:
+            deadline = time.monotonic() + poll_seconds
+            while not should_stop():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(remaining, .25))
+            continue
+        investigation_id, token, _ = claimed
+        stop_heartbeat = threading.Event()
+
+        def heartbeat():
+            while not stop_heartbeat.wait(heartbeat_seconds):
+                try:
+                    with factory() as session:
+                        if not renew_job_lease(session, investigation_id, token):
+                            logging.warning("Job lease was lost")
+                            return
+                except Exception:
+                    # A transient error does not prove loss of authority.
+                    # Retry on the next tick; the DB prevents reviving
+                    # expired leases or extending a replacement's token.
+                    logging.warning("Job lease renewal failed; will retry")
+
+        heartbeat_thread = threading.Thread(target=heartbeat, name="job-lease-heartbeat", daemon=True)
+        heartbeat_thread.start()
+        try:
+            try:
+                report, error = runner.run(investigation_id, token)
+            except Exception:
+                # Provider/DB exceptions may include private claim data.
+                logging.error("Investigation processing failed")
+                report, error = None, {"code": "processing_failed", "message": "Investigation processing failed."}
+            # Keep the heartbeat active until completion commits, including
+            # during drain. The database fences stale attempts.
+            with factory() as session:
+                if not finish_job(session, investigation_id, token, report, error):
+                    logging.warning("Job completion rejected: lease no longer valid")
+        finally:
+            stop_heartbeat.set()
+            heartbeat_thread.join(timeout=5)
+        if heartbeat_thread.is_alive():
+            # Never reuse the loop's captured job identity while an old
+            # heartbeat is still blocked in the database.
+            raise RuntimeError("job heartbeat did not stop; worker must restart")
+
+
 def main():
     validate_worker_configuration(os.environ)
+    poll_seconds = worker_poll_seconds(os.environ)
+    shutdown_requested = False
+
+    def request_shutdown(_signum, _frame):
+        nonlocal shutdown_requested
+        shutdown_requested = True
+
+    # Install before expensive model initialization as well as job polling.
+    signal.signal(signal.SIGTERM, request_shutdown)
+    signal.signal(signal.SIGINT, request_shutdown)
     offline = os.getenv("CONTEXT_DETECTIVE_OFFLINE_EVIDENCE_ENABLED", "false").lower() == "true"
     factory = session_factory(os.environ["DATABASE_URL"])
     runner = DefaultRunner()
@@ -149,38 +229,11 @@ def main():
                 executable=os.getenv("CONTEXT_DETECTIVE_TESSERACT_EXECUTABLE") or None,
                 tessdata_directory=os.getenv("CONTEXT_DETECTIVE_TESSDATA_DIRECTORY") or None)
         runner = DefaultRunner(factory, ClipProvider(cache_folder=os.getenv("HF_HOME"), verified_local_cache=os.environ["CONTEXT_DETECTIVE_VERIFIED_CLIP_CACHE"] if offline else None), os.environ["CONTEXT_DETECTIVE_UPLOAD_DIRECTORY"], discovery, store, use_image_query=os.getenv("CONTEXT_DETECTIVE_IMAGE_QUERY_ENABLED", "false").lower() == "true", image_discovery=image_discovery, context_report=os.getenv("CONTEXT_DETECTIVE_CONTEXT_REPORT_ENABLED", "false").lower() == "true", verification_provider=verification_provider, ocr_provider=ocr_provider)
-    if offline:
+    if offline and not shutdown_requested:
         print("Offline evidence worker ready (pinned CLIP/NLI and local OCR; discovery disabled).", flush=True)
-    while True:
-        with factory() as session:
-            claimed = claim_job(session)
-        if not claimed:
-            time.sleep(float(os.getenv("CONTEXT_DETECTIVE_WORKER_POLL_SECONDS", "2")))
-            continue
-        investigation_id, token, _ = claimed
-        stop_heartbeat = threading.Event()
-        def heartbeat(job_id=investigation_id, lease_token=token, stop_event=stop_heartbeat):
-            while not stop_event.wait(15):
-                try:
-                    with factory() as session:
-                        if not renew_job_lease(session, job_id, lease_token):
-                            logging.warning("Job lease was lost")
-                            return
-                except Exception:
-                    logging.exception("Job lease renewal failed")
-                    return
-        heartbeat_thread = threading.Thread(target=heartbeat, name="job-lease-heartbeat", daemon=True)
-        heartbeat_thread.start()
-        try:
-            report, error = runner.run(investigation_id, token)
-        except Exception:
-            logging.exception("Investigation processing failed")
-            report, error = None, {"code": "processing_failed", "message": "Investigation processing failed."}
-        finally:
-            stop_heartbeat.set()
-            heartbeat_thread.join(timeout=5)
-        with factory() as session:
-            finish_job(session, investigation_id, token, report, error)
+    run_worker_loop(factory, runner, lambda: shutdown_requested, poll_seconds=poll_seconds)
+    logging.warning("Worker stopped accepting jobs and finished its drain")
+
 
 if __name__ == "__main__":
     main()

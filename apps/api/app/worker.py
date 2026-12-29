@@ -294,11 +294,11 @@ class DefaultRunner:
 
 def fail_exhausted_job(session, max_attempts: int = 3, investigation_id=None) -> bool:
     """Mark one exhausted, unleased job failed without touching active leases."""
-    now = datetime.now(timezone.utc)
+    now = session.scalar(select(func.clock_timestamp()))
     query = select(Job).where(Job.attempt >= max_attempts, or_(Job.state == "queued", and_(Job.state == "running", or_(Job.lease_expires_at.is_(None), Job.lease_expires_at <= now))))
     if investigation_id is not None:
         query = query.where(Job.investigation_id == investigation_id)
-    job = session.execute(query.with_for_update(skip_locked=True).limit(1)).scalar_one_or_none()
+    job = session.execute(query.order_by(Job.created_at, Job.investigation_id).with_for_update(skip_locked=True).limit(1)).scalar_one_or_none()
     if job is None:
         return False
     investigation = session.get(Investigation, job.investigation_id)
@@ -312,14 +312,21 @@ def fail_exhausted_job(session, max_attempts: int = 3, investigation_id=None) ->
 
 def claim_job(session, lease_seconds: int = 60, max_attempts: int = 3):
     fail_exhausted_job(session, max_attempts)
-    now = datetime.now(timezone.utc)
-    job = session.execute(select(Job).where(Job.state == "queued", Job.attempt < max_attempts).with_for_update(skip_locked=True).limit(1)).scalar_one_or_none()
-    if job is None:
-        job = session.execute(select(Job).where(Job.state == "running", Job.lease_expires_at < now, Job.attempt < max_attempts).with_for_update(skip_locked=True).limit(1)).scalar_one_or_none()
+    # Oldest available job first, whether new or recovering from a
+    # crashed worker. A steady stream of new work cannot starve old leases.
+    now = session.scalar(select(func.clock_timestamp()))
+    job = session.execute(select(Job).where(
+        Job.attempt < max_attempts,
+        or_(Job.state == "queued",
+            and_(Job.state == "running",
+                 or_(Job.lease_expires_at.is_(None), Job.lease_expires_at <= now))),
+    ).order_by(Job.created_at, Job.investigation_id)
+      .with_for_update(skip_locked=True).limit(1)).scalar_one_or_none()
     if job is None:
         return None
     job.state, job.attempt = "running", job.attempt + 1
-    job.lease_token, job.lease_expires_at = secrets.token_hex(16), now + timedelta(seconds=lease_seconds)
+    acquired_at = session.scalar(select(func.clock_timestamp()))
+    job.lease_token, job.lease_expires_at = secrets.token_hex(16), acquired_at + timedelta(seconds=lease_seconds)
     investigation = session.get(Investigation, job.investigation_id)
     investigation.status, investigation.stage = "running", "extracting"
     session.commit()
@@ -339,7 +346,7 @@ def renew_job_lease(session, investigation_id, token: str, lease_seconds: int = 
 
 def finish_job(session, investigation_id, token: str, report, error) -> bool:
     job = session.execute(select(Job).where(Job.investigation_id == investigation_id).with_for_update()).scalar_one_or_none()
-    if job is None or job.state != "running" or job.lease_token != token or not job.lease_expires_at or job.lease_expires_at <= datetime.now(timezone.utc):
+    if job is None or job.state != "running" or job.lease_token != token or not job.lease_expires_at or job.lease_expires_at <= session.scalar(select(func.clock_timestamp())):
         return False
     investigation = session.get(Investigation, investigation_id)
     job.state, job.lease_token, job.lease_expires_at = "finished", None, None

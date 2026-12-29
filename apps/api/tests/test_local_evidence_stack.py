@@ -19,6 +19,8 @@ def test_offline_compose_does_not_change_default_worker_or_public_ports():
     original = base["services"]["worker"]
     offline = override["services"]["worker"]
     assert "CONTEXT_DETECTIVE_OFFLINE_EVIDENCE_ENABLED" not in original["environment"]
+    assert original["stop_grace_period"] == "120s"
+    assert "stop_grace_period" not in offline  # inherited from base
     assert override["networks"]["evidence_private"]["internal"] is True
     assert offline["networks"] == ["evidence_private"]
     assert set(override["services"]["db"]["networks"]) == {"default", "evidence_private"}

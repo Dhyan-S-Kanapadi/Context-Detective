@@ -31,6 +31,34 @@ provider permissions, or verdict rules change.
   network call was cancelled or automatically repeat a non-idempotent
   external action. Existing consent and lease checks remain in force.
 
+- The dedicated worker CLI now limits each claimed attempt to 600 seconds
+  by default (set `CONTEXT_DETECTIVE_WORKER_ATTEMPT_SECONDS` in the worker
+  process environment to an integer 60–3600). The budget starts immediately
+  after claim and covers processing, terminal commit and heartbeat shutdown,
+  including during drain. A separate watchdog exits the entire worker with
+  status **75** if the budget expires, even when lease renewals are succeeding.
+  It never clears the token, marks an unconfirmed report complete, or stops
+  the heartbeat while leaving the inference thread running. Ordinary
+  completion cancels and joins the watchdog before another claim.
+- An exit 75 is an interrupted attempt, not an immediate investigation
+  failure. The last granted lease remains live (at most the normal lease
+  duration from its last successful renewal); a replacement worker recovers
+  it only after expiry and the database fences its old token. A terminal
+  COMMIT racing the exit may already have succeeded; don't manually reset it.
+  After repeated interrupted attempts the existing attempt limit applies.
+  Compose health does not restart an exited worker. Inspect its exit code
+  and restart deliberately, or configure a deployment supervisor with
+  bounded retries and process-group cleanup. Do not restart blindly after a
+  failed provider call or run duplicate non-idempotent actions.
+- This is an in-process watchdog, not an independent OS-enforced deadline:
+  a suspended process, native code retaining the Python GIL, or an OS stall
+  can prevent the watchdog from running. The heartbeat then cannot establish
+  fresh readiness indefinitely; the lease expires without renewal. Model
+  initialization happens before claim and has no per-attempt deadline.
+  An external process supervisor is still needed for startup/whole-process
+  hangs and orphaned subprocess cleanup. No claims about actual model
+  inference latency or cancellation of an already-sent provider call.
+
 ## Local tests
 
 Run on an isolated, migrated PostgreSQL/pgvector test database with no
@@ -39,9 +67,13 @@ Python worker process and deterministic injected test runner; no network
 providers or real user inputs. They exercise the actual main signal handler,
 poll loop, heartbeat and real database claims/terminal commits. SIGTERM
 and SIGINT are tested on POSIX; forced SIGKILL waits for natural expiration.
-Windows container execution, AWS process supervision, database connection
-timeouts, sustained queue throughput, ongoing worker readiness and
-production observability remain separate launch gates.
+Separate actual worker tests also simulate a blocked runner and a blocked
+terminal operation with successful lease renewals, then show exit 75,
+readiness rejection, natural expiry/reclaim and stale-token fencing. A fast
+completed attempt cancels its deadline and survives an otherwise-expired
+timer. See [BACKEND_VALIDATION.md](BACKEND_VALIDATION.md) for the fresh test
+path. Windows/container execution, independent process supervision,
+sustained queue throughput and production observability remain launch gates.
 
 ```bash
 cd apps/api

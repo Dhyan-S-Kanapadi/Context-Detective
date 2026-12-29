@@ -12,8 +12,9 @@ from sqlalchemy import delete, select
 
 from app.db import session_factory
 from app.models import Investigation, Job
-from app.run_worker import worker_poll_seconds
+from app.run_worker import JOB_TIMEOUT_EXIT, worker_attempt_seconds, worker_poll_seconds
 from app.worker import claim_job, finish_job, renew_job_lease
+from app.worker_health import STATUS_ENV, is_ready, read_status
 
 
 @pytest.mark.parametrize("raw", ["0", "-1", "nan", "inf", "61", "not-a-number"])
@@ -102,12 +103,14 @@ def wait_for(predicate, process, timeout=12):
     raise AssertionError("worker did not reach expected state")
 
 
-def worker_process(url, tmp_path, *, blocked=False, short_lease=False):
+def worker_process(url, tmp_path, *, blocked=False, short_lease=False, status_path=None):
     # Use the actual main/signal/poll/heartbeat implementation with a
     # deterministic blocking test runner; no production hook or external API.
     env = {k:v for k,v in os.environ.items() if not k.startswith("CONTEXT_DETECTIVE_")}
     env.update(DATABASE_URL=url, CONTEXT_DETECTIVE_WORKER_POLL_SECONDS="60",
                TEST_WORKER_DIR=str(tmp_path), TEST_SHORT_LEASE=str(int(short_lease)))
+    if status_path is not None:
+        env[STATUS_ENV] = str(status_path)
     if blocked:
         code = """
 import os,time
@@ -133,7 +136,8 @@ else:
     failed=False
     def transient_renew(*args,**kwargs):
         global failed
-        if not failed:
+        if (os.environ.get('CONTEXT_DETECTIVE_WORKER_STATUS_FILE')
+                and not (root/'allow_renew').exists()) or not failed:
             failed=True
             raise OSError('synthetic private claim detail')
         return real_renew(*args,**kwargs)
@@ -236,5 +240,163 @@ def test_forced_exit_reclaims_only_after_expiry(jobs,tmp_path):
             assert recovered[0]==first and recovered[1]!=token and recovered[2]==2
             assert not finish_job(session,first,token,None,{"code":"old"})
             assert finish_job(session,first,recovered[1],None,{"code":"recovered"})
+    finally:
+        stop_process(process)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux process identity required")
+def test_worker_status_tracks_real_queue_heartbeat_failure_recovery_and_drain(jobs,tmp_path):
+    factory, create, url = jobs
+    first = create()
+    status_path = tmp_path/"health"/"status.json"
+    process = worker_process(url,tmp_path,blocked=True,status_path=status_path)
+    try:
+        def state_is(state):
+            try:
+                return read_status(status_path)["state"]==state
+            except (OSError,ValueError):
+                return False
+        wait_for(lambda: state_is("degraded"),process)
+        assert not is_ready(status_path)
+        (tmp_path/"allow_renew").touch()
+        wait_for(lambda: state_is("working") and is_ready(status_path),process)
+        stamp = read_status(status_path)["monotonic_ns"]
+        wait_for(lambda: read_status(status_path)["monotonic_ns"]>stamp,process)
+        process.send_signal(signal.SIGTERM)
+        wait_for(lambda: state_is("draining"),process)
+        assert not is_ready(status_path)
+        (tmp_path/"release").touch()
+        assert process.wait(timeout=5)==0
+        assert state_is("stopped") and not is_ready(status_path)
+        with factory() as session:
+            assert session.get(Job,first).state=="finished"
+    finally:
+        stop_process(process)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux process identity required")
+def test_probe_rejects_paused_then_killed_idle_worker(jobs,tmp_path):
+    _, _, url = jobs
+    status_path = tmp_path/"health"/"status.json"
+    process = worker_process(url,tmp_path,status_path=status_path)
+    try:
+        wait_for(lambda: is_ready(status_path),process)
+        assert read_status(status_path)["state"]=="idle"
+        process.send_signal(signal.SIGSTOP)
+        wait_for(lambda: not is_ready(status_path),process)
+        process.send_signal(signal.SIGCONT)
+        wait_for(lambda: is_ready(status_path),process)
+        process.kill()
+        assert process.wait(timeout=5)==-signal.SIGKILL
+        assert read_status(status_path)["state"]=="idle"  # old disk record remains
+        assert not is_ready(status_path)
+    finally:
+        stop_process(process)
+
+
+@pytest.mark.parametrize("raw", ["0", "59", "-1", "3601", "nan", "inf", "60.5", "bad"])
+def test_attempt_budget_rejects_invalid_configuration(raw):
+    with pytest.raises(ValueError, match="attempt timeout"):
+        worker_attempt_seconds({"CONTEXT_DETECTIVE_WORKER_ATTEMPT_SECONDS": raw})
+
+
+def test_attempt_budget_defaults_and_bounds():
+    assert worker_attempt_seconds({}) == 600
+    assert worker_attempt_seconds({"CONTEXT_DETECTIVE_WORKER_ATTEMPT_SECONDS": "60"}) == 60
+    assert worker_attempt_seconds({"CONTEXT_DETECTIVE_WORKER_ATTEMPT_SECONDS": "3600"}) == 3600
+
+
+def watchdog_worker_process(url, tmp_path, stall):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CONTEXT_DETECTIVE_")}
+    env.update(DATABASE_URL=url, CONTEXT_DETECTIVE_WORKER_POLL_SECONDS="60",
+               TEST_WORKER_DIR=str(tmp_path), TEST_STALL_POINT=stall,
+               CONTEXT_DETECTIVE_WORKER_STATUS_FILE=str(tmp_path / "health/status.json"))
+    # Actual CLI main and timer, shortened only inside a disposable subprocess.
+    code = '''
+import os,time
+from pathlib import Path
+import app.run_worker as w
+from app.worker import claim_job, renew_job_lease
+root=Path(os.environ["TEST_WORKER_DIR"])
+stall=os.environ["TEST_STALL_POINT"]
+class Runner:
+    def run(self, investigation_id, token):
+        (root/"running").touch()
+        if stall == "runner":
+            while True: time.sleep(.1)
+        return None, {"code":"synthetic_finished","message":"Synthetic test."}
+w.DefaultRunner=Runner
+w.worker_attempt_seconds=lambda env: 2.5
+w.claim_job=lambda session: claim_job(session, lease_seconds=3)
+def renew(session, investigation_id, token):
+    result=renew_job_lease(session, investigation_id, token, lease_seconds=3)
+    if result: (root/"renewed").touch()
+    return result
+w.renew_job_lease=renew
+if stall == "commit":
+    def blocked_finish(*args):
+        (root/"committing").touch()
+        while True: time.sleep(.1)
+    w.finish_job=blocked_finish
+real_loop=w.run_worker_loop
+w.run_worker_loop=lambda *args,**kwargs: real_loop(*args,**kwargs,heartbeat_seconds=.15)
+w.main()
+'''
+    with (tmp_path/"watchdog.log").open("wb") as log:
+        return subprocess.Popen([sys.executable, "-c", code], env=env, stdout=log,
+                                stderr=subprocess.STDOUT)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux process identity required")
+@pytest.mark.parametrize("stall", ["runner", "commit"])
+def test_stalled_attempt_exits_even_with_successful_renewals(jobs, tmp_path, stall):
+    factory, create, url = jobs
+    first, second = create(age=10), create()
+    process = watchdog_worker_process(url, tmp_path, stall)
+    status = tmp_path/"health/status.json"
+    try:
+        wait_for(lambda: (tmp_path/"running").exists(), process)
+        if stall == "commit":
+            wait_for(lambda: (tmp_path/"committing").exists(), process)
+        wait_for(lambda: (tmp_path/"renewed").exists() and is_ready(status), process)
+        with factory() as session:
+            token = session.get(Job, first).lease_token
+        assert process.wait(timeout=6) == JOB_TIMEOUT_EXIT
+        assert not is_ready(status)
+        with factory() as session:
+            job = session.get(Job, first)
+            assert job.state == "running" and job.attempt == 1 and job.lease_token == token
+            assert session.get(Investigation, first).report is None
+            expiry = job.lease_expires_at
+            assert session.get(Job, second).state == "queued"
+            assert expiry > datetime.now(timezone.utc), "must preserve a valid lease after timeout"
+        time.sleep(max(0, (expiry-datetime.now(timezone.utc)).total_seconds())+.1)
+        with factory() as session:
+            recovered = claim_job(session)
+            assert recovered[0] == first and recovered[1] != token and recovered[2] == 2
+            assert not finish_job(session, first, token, None, {"code":"old"})
+            assert finish_job(session, first, recovered[1], None, {"code":"recovered"})
+    finally:
+        stop_process(process)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux process identity required")
+def test_successful_attempt_cancels_timer_before_idle(jobs, tmp_path):
+    factory, create, url = jobs
+    first = create()
+    process = watchdog_worker_process(url, tmp_path, "none")
+    status = tmp_path/"health/status.json"
+    try:
+        def completed():
+            with factory() as session:
+                return session.get(Job, first).state == "finished"
+        wait_for(completed, process)
+        wait_for(lambda: read_status(status)["state"] == "idle" and is_ready(status), process)
+        # An uncancelled timer would exit during this idle interval.
+        time.sleep(3)
+        assert process.poll() is None and is_ready(status)
+        process.send_signal(signal.SIGTERM)
+        assert process.wait(timeout=3) == 0
+        assert read_status(status)["state"] == "stopped"
     finally:
         stop_process(process)

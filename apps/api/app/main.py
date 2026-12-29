@@ -5,17 +5,20 @@ import base64
 import hashlib
 import logging
 import uuid
+import threading
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import APIRouter, Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, FastAPI, File, Form, Header, UploadFile
 from pydantic import BaseModel
 from sqlalchemy import desc, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from starlette.concurrency import run_in_threadpool
 
 from .auth import AuthenticationRequired, AuthenticatedRoute, JwtAuthenticator, authenticated_owner
-from .db import session_factory
+from .db import runtime_session_factory as session_factory
 from .models import IdempotencyRecord, Investigation, Job, UploadedAsset
 from .storage import delete_upload, save_upload
 
@@ -50,6 +53,10 @@ def _discard_upload(directory: str, key: str) -> None:
         delete_upload(directory, key)
     except OSError:
         LOGGER.warning("upload cleanup failed; retain for reconciliation: %s", key)
+
+
+class PersistenceUnavailable(Exception):
+    pass
 
 
 class HealthResponse(BaseModel):
@@ -92,7 +99,29 @@ class Settings:
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
-    app = FastAPI(title="Context Detective API", version="0.1.0")
+    # Construct one engine lazily, only after authentication. A real ASGI
+    # lifespan owns it; the lock also covers concurrent first-use requests.
+    factory = None
+    factory_lock = threading.Lock()
+    active_lifespans = 0
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        nonlocal factory, active_lifespans
+        with factory_lock:
+            active_lifespans += 1
+        try:
+            yield
+        finally:
+            retired = None
+            with factory_lock:
+                active_lifespans -= 1
+                if active_lifespans == 0:
+                    retired, factory = factory, None
+            if retired is not None:
+                await run_in_threadpool(retired.kw["bind"].dispose)
+
+    app = FastAPI(title="Context Detective API", version="0.1.0", lifespan=lifespan)
     app.state.settings = settings or Settings.from_environment()
 
     config = app.state.settings
@@ -103,9 +132,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     protected = APIRouter(route_class=AuthenticatedRoute)
 
     def db_session():
+        nonlocal factory
         if not app.state.settings.database_url:
-            raise HTTPException(503, detail="database is not configured")
-        session = session_factory(app.state.settings.database_url)()
+            raise PersistenceUnavailable
+        with factory_lock:
+            if factory is None:
+                try:
+                    factory = session_factory(app.state.settings.database_url)
+                except (SQLAlchemyError, ValueError, ImportError):
+                    # Invalid operator configuration may include credentials.
+                    raise PersistenceUnavailable from None
+            current_factory = factory
+        session = current_factory()
         try:
             yield session
         finally:
@@ -120,6 +158,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response = error(401, "authentication_required", "authentication is required")
         response.headers["WWW-Authenticate"] = "Bearer"
         return response
+
+    @app.exception_handler(PersistenceUnavailable)
+    @app.exception_handler(SQLAlchemyError)
+    async def persistence_unavailable(_request, _exc):
+        LOGGER.warning("database operation unavailable")
+        return error(503, "persistence_unavailable", "investigation data is temporarily unavailable")
 
     @app.get("/health", response_model=HealthResponse, tags=["system"])
     def health() -> HealthResponse:
@@ -139,58 +183,64 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return error(400, "invalid_idempotency_key", "Idempotency-Key must contain 1 to 255 characters")
         directory = app.state.settings.upload_directory
         key, sha, size, media = await save_upload(image, directory)
-        fingerprint = hashlib.sha256(f"{claim}\0{timezone_name}\0{sha}".encode()).hexdigest()
+        # Keep checkout waits, synchronous PostgreSQL calls and file
+        # compensation off the async event loop. The request still owns its
+        # individual session; it is never used concurrently.
+        def persist():
+            fingerprint = hashlib.sha256(f"{claim}\0{timezone_name}\0{sha}".encode()).hexdigest()
 
-        def replay(existing):
-            if existing.fingerprint != fingerprint:
-                return error(409, "idempotency_conflict", "idempotency key was used for another request")
-            return {"investigation_id": str(existing.investigation_id), "status": "queued"}
+            def replay(existing):
+                if existing.fingerprint != fingerprint:
+                    return error(409, "idempotency_conflict", "idempotency key was used for another request")
+                return {"investigation_id": str(existing.investigation_id), "status": "queued"}
 
-        def unavailable():
-            return error(503, "persistence_unavailable", "investigation could not be queued")
+            def unavailable():
+                return error(503, "persistence_unavailable", "investigation could not be queued")
 
-        try:
-            if idempotency_key is not None:
-                existing = _lookup_idempotency(session, owner, idempotency_key)
-                if existing is not None:
-                    _discard_upload(directory, key)
-                    return replay(existing)
-            investigation = Investigation(owner_scope=owner, claim=claim, timezone=timezone_name)
-            session.add(investigation)
-            session.flush()
-            investigation_id = investigation.id
-            session.add(UploadedAsset(investigation_id=investigation_id, storage_key=key,
-                                      sha256=sha, byte_size=size, media_type=media))
-            session.add(Job(investigation_id=investigation_id))
-            if idempotency_key is not None:
-                session.add(IdempotencyRecord(owner_scope=owner, key=idempotency_key,
-                                              fingerprint=fingerprint, investigation_id=investigation_id))
-            # Complete all writes and uniqueness checks before COMMIT. The unique
-            # owner/key constraint serializes competing inserts across processes.
-            session.flush()
-        except Exception as exc:
-            if not _rollback(session):
-                LOGGER.warning("upload retained after uncertain rollback: %s", key)
+            try:
+                if idempotency_key is not None:
+                    existing = _lookup_idempotency(session, owner, idempotency_key)
+                    if existing is not None:
+                        _discard_upload(directory, key)
+                        return replay(existing)
+                investigation = Investigation(owner_scope=owner, claim=claim, timezone=timezone_name)
+                session.add(investigation)
+                session.flush()
+                investigation_id = investigation.id
+                session.add(UploadedAsset(investigation_id=investigation_id, storage_key=key,
+                                          sha256=sha, byte_size=size, media_type=media))
+                session.add(Job(investigation_id=investigation_id))
+                if idempotency_key is not None:
+                    session.add(IdempotencyRecord(owner_scope=owner, key=idempotency_key,
+                                                  fingerprint=fingerprint, investigation_id=investigation_id))
+                # Complete all writes and uniqueness checks before COMMIT. The unique
+                # owner/key constraint serializes competing inserts across processes.
+                session.flush()
+            except Exception as exc:
+                if not _rollback(session):
+                    LOGGER.warning("upload retained after uncertain rollback: %s", key)
+                    return unavailable()
+                _discard_upload(directory, key)
+                if idempotency_key is not None and _is_idempotency_race(exc):
+                    try:
+                        winner = _lookup_idempotency(session, owner, idempotency_key)
+                        if winner is not None:
+                            return replay(winner)
+                    except Exception:
+                        _rollback(session)
                 return unavailable()
-            _discard_upload(directory, key)
-            if idempotency_key is not None and _is_idempotency_race(exc):
-                try:
-                    winner = _lookup_idempotency(session, owner, idempotency_key)
-                    if winner is not None:
-                        return replay(winner)
-                except Exception:
-                    _rollback(session)
-            return unavailable()
 
-        try:
-            session.commit()
-        except Exception:
-            # A connection loss can occur after PostgreSQL committed. Do not
-            # delete or move the referenced file even if a rollback succeeds.
-            _rollback(session)
-            LOGGER.warning("upload retained after uncertain commit: %s", key)
-            return unavailable()
-        return {"investigation_id": str(investigation_id), "status": "queued"}
+            try:
+                session.commit()
+            except Exception:
+                # A connection loss can occur after PostgreSQL committed. Do not
+                # delete or move the referenced file even if a rollback succeeds.
+                _rollback(session)
+                LOGGER.warning("upload retained after uncertain commit: %s", key)
+                return unavailable()
+            return {"investigation_id": str(investigation_id), "status": "queued"}
+
+        return await run_in_threadpool(persist)
 
     def public(item: Investigation):
         def stamp(value): return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")

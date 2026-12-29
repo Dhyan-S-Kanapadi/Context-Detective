@@ -24,8 +24,10 @@ tie-break is deterministic by identifier, not a confidence judgment.
 This is an internal service, not a verification verdict. Set
 `CONTEXT_DETECTIVE_STORED_RETRIEVAL_ENABLED=true` for the worker only after
 installing the embeddings extra and configuring its upload directory and model
-cache. The opt-in worker saves candidate IDs internally and still reports
-`pipeline_not_implemented`. For a long claim it embeds all CLIP segments in
+cache. The opt-in worker saves candidate IDs internally and reports
+`pipeline_not_implemented` by default. The separate opt-in context-report flag
+can return an explicit abstention with provenance-bound context; see
+[`VERIFICATION.md`](VERIFICATION.md). For a long claim it embeds all CLIP segments in
 batches of up to 16 and averages their normalized vectors; averaging can obscure
 details, so the artifact records this limitation. No model is loaded by default.
 Set `CONTEXT_DETECTIVE_IMAGE_QUERY_ENABLED=true` alongside stored retrieval to

@@ -1,0 +1,58 @@
+{
+  "dataset_id": "synthetic-text-proposal-wiring",
+  "version": "1",
+  "kind": "synthetic_fixture",
+  "cases": [
+    {
+      "case_id": "closure-entailed",
+      "group_id": "fixture-closure",
+      "split": "test",
+      "claim": "The park is closed.",
+      "premises": [{"source_id": "synthetic-closure", "text": "The park is closed."}],
+      "expected": "supports"
+    },
+    {
+      "case_id": "closure-contradicted",
+      "group_id": "fixture-closure",
+      "split": "test",
+      "claim": "The park is open.",
+      "premises": [{"source_id": "synthetic-closure", "text": "The park is closed."}],
+      "expected": "contradicts"
+    },
+    {
+      "case_id": "unrelated",
+      "group_id": "fixture-neutral",
+      "split": "test",
+      "claim": "A shop is open.",
+      "premises": [{"source_id": "synthetic-neutral", "text": "A dog is sleeping."}],
+      "expected": "unknown"
+    },
+    {
+      "case_id": "conflicting",
+      "group_id": "fixture-conflicting",
+      "split": "test",
+      "claim": "The gate is locked.",
+      "premises": [
+        {"source_id": "synthetic-conflicting-a", "text": "The gate is locked."},
+        {"source_id": "synthetic-conflicting-b", "text": "The gate is unlocked."}
+      ],
+      "expected": "conflicting"
+    },
+    {
+      "case_id": "numeric-date",
+      "group_id": "fixture-date",
+      "split": "test",
+      "claim": "The meeting took place on 1 January 2026.",
+      "premises": [{"source_id": "synthetic-date", "text": "The meeting took place on 2 January 2026."}],
+      "expected": "contradicts"
+    },
+    {
+      "case_id": "negation",
+      "group_id": "fixture-negation",
+      "split": "test",
+      "claim": "No trains were running.",
+      "premises": [{"source_id": "synthetic-negation", "text": "No trains were running."}],
+      "expected": "supports"
+    }
+  ]
+}

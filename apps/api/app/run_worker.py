@@ -12,6 +12,12 @@ def validate_worker_configuration(env):
     web = env.get("CONTEXT_DETECTIVE_WEB_DISCOVERY_ENABLED", "false").lower() == "true"
     image_query = env.get("CONTEXT_DETECTIVE_IMAGE_QUERY_ENABLED", "false").lower() == "true"
     image_discovery = env.get("CONTEXT_DETECTIVE_IMAGE_DISCOVERY_ENABLED", "false").lower() == "true"
+    context_report = env.get("CONTEXT_DETECTIVE_CONTEXT_REPORT_ENABLED", "false").lower() == "true"
+    local_nli = env.get("CONTEXT_DETECTIVE_LOCAL_NLI_ENABLED", "false").lower() == "true"
+    if local_nli and not context_report:
+        raise ValueError("local NLI requires context reports to be enabled")
+    if context_report and not stored:
+        raise ValueError("context report requires stored retrieval to be enabled")
     if web and not stored:
         raise ValueError("web discovery requires stored retrieval to be enabled")
     if image_query and not stored:
@@ -21,6 +27,8 @@ def validate_worker_configuration(env):
     required = ["DATABASE_URL"]
     if stored:
         required.append("CONTEXT_DETECTIVE_UPLOAD_DIRECTORY")
+    if local_nli:
+        required.append("CONTEXT_DETECTIVE_NLI_MODEL_DIRECTORY")
     if web:
         required.append("TAVILY_API_KEY")
     if image_discovery:
@@ -56,9 +64,10 @@ def main():
         store = None
         web_enabled = os.getenv("CONTEXT_DETECTIVE_WEB_DISCOVERY_ENABLED", "false").lower() == "true"
         image_enabled = os.getenv("CONTEXT_DETECTIVE_IMAGE_DISCOVERY_ENABLED", "false").lower() == "true"
-        if web_enabled or image_enabled:
+        evidence_dir = os.getenv("CONTEXT_DETECTIVE_EVIDENCE_DIRECTORY", "").strip()
+        if evidence_dir:
             from .evidence_storage import EvidenceStore
-            store = EvidenceStore(os.environ["CONTEXT_DETECTIVE_EVIDENCE_DIRECTORY"])
+            store = EvidenceStore(evidence_dir, create=web_enabled or image_enabled)
         if web_enabled:
             from .discovery_service import discover_and_ingest
             from .web_discovery import TavilySearch
@@ -68,7 +77,11 @@ def main():
         if image_enabled:
             from .image_discovery import SerpApiLens
             image_discovery = build_public_image_discovery(factory, store, SerpApiLens(os.environ["SERPAPI_API_KEY"]))
-        runner = DefaultRunner(factory, ClipProvider(cache_folder=os.getenv("HF_HOME")), os.environ["CONTEXT_DETECTIVE_UPLOAD_DIRECTORY"], discovery, store, use_image_query=os.getenv("CONTEXT_DETECTIVE_IMAGE_QUERY_ENABLED", "false").lower() == "true", image_discovery=image_discovery)
+        verification_provider = None
+        if os.getenv("CONTEXT_DETECTIVE_LOCAL_NLI_ENABLED", "false").lower() == "true":
+            from .local_nli import LocalNliProvider
+            verification_provider = LocalNliProvider(os.environ["CONTEXT_DETECTIVE_NLI_MODEL_DIRECTORY"])
+        runner = DefaultRunner(factory, ClipProvider(cache_folder=os.getenv("HF_HOME")), os.environ["CONTEXT_DETECTIVE_UPLOAD_DIRECTORY"], discovery, store, use_image_query=os.getenv("CONTEXT_DETECTIVE_IMAGE_QUERY_ENABLED", "false").lower() == "true", image_discovery=image_discovery, context_report=os.getenv("CONTEXT_DETECTIVE_CONTEXT_REPORT_ENABLED", "false").lower() == "true", verification_provider=verification_provider)
     while True:
         with factory() as session:
             claimed = claim_job(session)
@@ -92,8 +105,8 @@ def main():
         try:
             report, error = runner.run(investigation_id, token)
         except Exception:
-            logging.exception("Stored retrieval processing failed")
-            report, error = None, {"code": "pipeline_not_implemented", "message": "Processing is not available yet."}
+            logging.exception("Investigation processing failed")
+            report, error = None, {"code": "processing_failed", "message": "Investigation processing failed."}
         finally:
             stop_heartbeat.set()
             heartbeat_thread.join(timeout=5)

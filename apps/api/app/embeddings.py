@@ -4,6 +4,7 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
+from PIL.Image import Image as PILImage
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
@@ -33,7 +34,7 @@ class EmbeddingProvider(Protocol):
     text_token_limit: int
     def segment_text(self, text: str) -> list[str]: ...
     def embed_texts(self, texts: list[str]) -> list[list[float]]: ...
-    def embed_images(self, image_paths: list[str]) -> list[list[float]]: ...
+    def embed_images(self, image_paths: list[str | PILImage]) -> list[list[float]]: ...
 
 
 def validate_vector(vector, dimension: int) -> list[float]:

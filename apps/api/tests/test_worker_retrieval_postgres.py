@@ -23,9 +23,13 @@ def test_worker_opt_in_embeds_uploaded_image_and_retrieves_visible_image(tmp_pat
         identity = EmbeddingIdentity("worker-image-query", token, 512, "v1")
         def __init__(self): self.image_inputs = []
         def segment_text(self, text): return [text]
-        def embed_texts(self, texts): return [[1.0] + [0.0] * 511 for _ in texts]
+        def embed_texts(self, texts):
+            # A concurrent storage replacement must not change the image that
+            # is sent to local image inference after text inference.
+            Image.new("RGB", (4, 4), "red").save(image)
+            return [[1.0] + [0.0] * 511 for _ in texts]
         def embed_images(self, paths):
-            self.image_inputs.extend(paths)
+            self.image_inputs.extend(decoded.getpixel((0, 0)) for decoded in paths)
             return [[0.0, 1.0] + [0.0] * 510 for _ in paths]
     provider = Provider()
     image = tmp_path / "image.png"
@@ -46,7 +50,7 @@ def test_worker_opt_in_embeds_uploaded_image_and_retrieves_visible_image(tmp_pat
     try:
         report, error = DefaultRunner(factory, provider, str(tmp_path), use_image_query=True).run(investigation_id, token)
         assert report is None and error["code"] == "pipeline_not_implemented"
-        assert provider.image_inputs == [str(image)]
+        assert provider.image_inputs == [(0, 0, 255)]
         with factory() as session:
             artifact = session.execute(select(EvidenceArtifact).where(EvidenceArtifact.investigation_id == investigation_id, EvidenceArtifact.kind == "stored_retrieval")).scalar_one()
             ids = {candidate["source_id"] for candidate in artifact.payload["candidates"]}

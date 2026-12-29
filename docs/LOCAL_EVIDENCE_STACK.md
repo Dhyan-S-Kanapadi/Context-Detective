@@ -5,7 +5,7 @@ misinformation classifier. It enables CPU CLIP retrieval, validated evidence
 citations, offline NLI and English screenshot OCR in the worker. Reports
 intentionally return `insufficient_evidence`; text entailment and retrieval
 similarity are not factual or visual proof. The ordinary lightweight Compose
-configuration remains unchanged (optional worker paths disabled).
+configuration keeps optional worker paths disabled.
 
 ## 1. Prerequisites and model setup
 
@@ -64,7 +64,8 @@ Invoke-RestMethod http://127.0.0.1:8000/health
 ```
 
 Wait for the worker's `Offline evidence worker ready` message before sending
-a job (the API health endpoint alone does not establish worker readiness).
+a job. This message confirms model initialization, not an ongoing readiness
+probe; the API health endpoint alone does not establish worker readiness.
 The DB migration service must complete first. The first model initialization
 can take time. A bad or missing model, unsupported CPU, or missing English
 OCR must fail startup rather than silently switch to an online provider.

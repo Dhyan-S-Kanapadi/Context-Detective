@@ -19,6 +19,7 @@ services:
     build:
       context: ./apps/api
     environment:
+      CONTEXT_DETECTIVE_ENV: development
       CONTEXT_DETECTIVE_HOST: 0.0.0.0
       CONTEXT_DETECTIVE_PORT: 8000
       CONTEXT_DETECTIVE_LOCAL_AUTH_ENABLED: "true"

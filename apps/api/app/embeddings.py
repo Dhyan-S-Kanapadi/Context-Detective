@@ -59,6 +59,21 @@ def segment_text(text: str, token_limit: int) -> list[str]:
     return output or [""]
 
 
+def clip_dimension(model) -> int:
+    # Some supported SentenceTransformers CLIP wrappers do not expose
+    # get_sentence_embedding_dimension even though CLIP has a fixed
+    # projection. Read the loaded model configuration instead of caching None.
+    declared = model.get_sentence_embedding_dimension()
+    module = model._first_module()
+    projection = getattr(getattr(getattr(module, "model", None), "config", None),
+                         "projection_dim", None)
+    if declared is None:
+        declared = projection
+    if declared != DIMENSION or (projection is not None and projection != DIMENSION):
+        raise ValueError("CLIP projection must match the pinned 512-dimensional contract")
+    return DIMENSION
+
+
 class ClipProvider:
     """Lazy CPU-first Sentence Transformers adapter; weights load only here."""
     def __init__(self, model: str = MODEL, revision: str = REVISION, cache_folder: str | None = None, batch_size: int = 16, device: str = "cpu"):
@@ -68,7 +83,7 @@ class ClipProvider:
             raise RuntimeError("Install the embeddings extra to enable local CLIP embeddings.") from exc
         self._model = SentenceTransformer(model, revision=revision, cache_folder=cache_folder, device=device)
         self._model.eval(); self.batch_size = batch_size
-        self.identity = EmbeddingIdentity(model, revision, self._model.get_sentence_embedding_dimension(), PREPROCESSING_VERSION)
+        self.identity = EmbeddingIdentity(model, revision, clip_dimension(self._model), PREPROCESSING_VERSION)
         self.tokenizer = self._model._first_module().processor.tokenizer
         self.text_token_limit = min(int(self.tokenizer.model_max_length), 77)
 

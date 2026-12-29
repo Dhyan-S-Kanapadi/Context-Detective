@@ -19,7 +19,7 @@ MAX_CITATIONS = 10
 MAX_VERIFICATION_EVIDENCE = 20  # up to a passage and image per source
 MAX_EXCERPT = 600
 MAX_TITLE = 300
-MAX_CANDIDATES = 30  # stored + text web + image web retrieval, each with limit 10
+MAX_CANDIDATES = 40  # stored + text web + image web + independent image origins
 BASE_LIMITATIONS = (
     "No validated factual or visual verification provider is configured.",
     "Retrieved passages and captions are unverified context; similarity is not proof.",
@@ -70,7 +70,7 @@ class ResolvedCitation:
 
 def build_context_report_snapshot(session, *, owner_scope: str, hits: list[RetrievalHit],
                          discovery_unavailable: bool = False,
-                         discovery_incomplete: bool = False,
+                         discovery_incomplete: bool = False, image_origin_used: bool = False,
                          evidence_store=None, upload_sha256: str | None = None) -> tuple[dict, tuple[ResolvedCitation, ...]]:
     """Build a bounded, contract-shaped abstention from current-attempt hits.
 
@@ -156,6 +156,8 @@ def build_context_report_snapshot(session, *, owner_scope: str, hits: list[Retri
         seen_kinds.add(source_kind)
 
     limitations = list(BASE_LIMITATIONS)
+    if image_origin_used:
+        limitations.append("Visual-origin candidates were retrieved independently of the claim; similarity does not establish identity.")
     if discovery_unavailable:
         limitations.append("At least one configured external discovery provider was unavailable.")
     if discovery_incomplete:

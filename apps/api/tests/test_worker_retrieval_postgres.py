@@ -16,7 +16,8 @@ DATABASE_URL = os.getenv("POSTGRES_TEST_DATABASE_URL")
 pytestmark = pytest.mark.skipif(not DATABASE_URL, reason="PostgreSQL test URL required")
 
 
-def test_worker_opt_in_embeds_uploaded_image_and_retrieves_visible_image(tmp_path):
+@pytest.mark.parametrize('origin_expired,context_report',[(False,False),(False,True),(True,False),(True,True)])
+def test_worker_opt_in_embeds_uploaded_image_and_retrieves_visible_image(tmp_path, monkeypatch, origin_expired, context_report):
     factory = sessionmaker(bind=create_engine(DATABASE_URL), expire_on_commit=False)
     token = uuid.uuid4().hex
     class Provider:
@@ -44,18 +45,40 @@ def test_worker_opt_in_embeds_uploaded_image_and_retrieves_visible_image(tmp_pat
         for owner in (token, "another-owner"):
             source = EvidenceSource(source_identity=uuid.uuid4().hex, source_url="https://example.test/" + uuid.uuid4().hex, title="synthetic image", content_hash=digest, visibility="private", owner_scope=owner)
             session.add(source); session.flush(); source_ids.append(source.id)
-            evidence = EvidenceImage(source_id=source.id, storage_key="original/test", content_hash=digest, mime_type="image/png", width=4, height=4)
+            evidence = EvidenceImage(source_id=source.id, storage_key="original/test", content_hash=digest, mime_type="image/png", width=4, height=4, caption="synthetic visible caption")
             session.add(evidence); session.flush()
-            cache_or_link(session, provider, uuid.uuid4().hex * 2, "image", [0.0, 1.0] + [0.0] * 510, image_id=evidence.id)
+            cache_or_link(session, provider, digest, "image", [0.0, 1.0] + [0.0] * 510, image_id=evidence.id)
+    if origin_expired:
+        import app.retrieval as retrieval
+        real_retrieve=retrieval.retrieve_image_origins
+        def expire_after_retrieval(session, **kwargs):
+            hits=real_retrieve(session,**kwargs)
+            session.get(Job, investigation_id).lease_expires_at=datetime.now(timezone.utc)-timedelta(seconds=1)
+            return hits
+        monkeypatch.setattr(retrieval,"retrieve_image_origins",expire_after_retrieval)
     try:
-        report, error = DefaultRunner(factory, provider, str(tmp_path), use_image_query=True).run(investigation_id, token)
-        assert report is None and error["code"] == "pipeline_not_implemented"
+        report, error = DefaultRunner(factory, provider, str(tmp_path), use_image_query=True,
+                                      context_report=context_report).run(investigation_id, token)
+        if context_report and not origin_expired:
+            assert error is None and report["verdict"] == "insufficient_evidence"
+            assert len(report["evidence"])==1 and report["evidence"][0]["relationship"]=="context"
+            assert any("independently of the claim" in item for item in report["limitations"])
+        else:
+            assert report is None and error["code"] == "pipeline_not_implemented"
         assert provider.image_inputs == [(0, 0, 255)]
         with factory() as session:
             artifact = session.execute(select(EvidenceArtifact).where(EvidenceArtifact.investigation_id == investigation_id, EvidenceArtifact.kind == "stored_retrieval")).scalar_one()
             ids = {candidate["source_id"] for candidate in artifact.payload["candidates"]}
             assert str(source_ids[0]) in ids and str(source_ids[1]) not in ids
             assert artifact.payload["candidates"][0]["score"] == pytest.approx(2 / 61)
+            origin=session.execute(select(EvidenceArtifact).where(EvidenceArtifact.investigation_id==investigation_id,
+                EvidenceArtifact.kind=="image_origin_candidates")).scalar_one_or_none()
+            if origin_expired:
+                assert origin is None
+            else:
+                assert origin.payload["attempt"]==1 and origin.payload["revision"]==token
+                assert [item["source_id"] for item in origin.payload["candidates"]]==[str(source_ids[0])]
+                assert origin.payload["candidates"][0]["cosine_similarity"]==pytest.approx(1.0)
     finally:
         with factory.begin() as session:
             session.execute(delete(Investigation).where(Investigation.id == investigation_id))

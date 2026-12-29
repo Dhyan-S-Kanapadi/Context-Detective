@@ -37,3 +37,21 @@ def test_clip_segments_use_token_offsets_and_preserve_text():
     provider.tokenizer = CharacterTokenizer()
     provider.text_token_limit = 5
     assert provider.segment_text("ab cd!xyz") == ["ab ", "cd!", "xyz"]
+
+
+def test_clip_dimension_fallback_validates_loaded_projection():
+    from types import SimpleNamespace
+    from app.embeddings import clip_dimension
+    class Model:
+        def __init__(self, declared, projection):
+            self.declared=declared
+            self.projection=projection
+        def get_sentence_embedding_dimension(self):
+            return self.declared
+        def _first_module(self):
+            return SimpleNamespace(model=SimpleNamespace(config=SimpleNamespace(projection_dim=self.projection)))
+    assert clip_dimension(Model(None,512))==512
+    assert clip_dimension(Model(512,512))==512
+    for declared,projection in ((None,None),(None,768),(512,768),(768,512)):
+        with pytest.raises(ValueError,match="512-dimensional"):
+            clip_dimension(Model(declared,projection))

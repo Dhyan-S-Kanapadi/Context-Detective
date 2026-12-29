@@ -41,7 +41,8 @@ remain readable until it expires if even that invalidation fails.
 
 **This is queue/lease readiness, not a measure of model progress or
 accuracy.** A model call could remain stuck while its heartbeat continues
-successfully. This probe does not enforce an inference deadline, certify
+successfully until the separately configured attempt watchdog exits the
+worker. This probe itself does not enforce an inference deadline, certify
 external-provider health, act as an API readiness endpoint, or restart
 the worker by itself. Compose marks container health; restart and
 orchestration policy must be explicitly chosen for deployment.

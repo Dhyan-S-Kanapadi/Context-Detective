@@ -4,6 +4,7 @@ import math
 import signal
 import time
 import threading
+from contextlib import contextmanager
 from sqlalchemy.exc import SQLAlchemyError
 from .db import runtime_session_factory as session_factory
 from .worker import DefaultRunner, claim_job, finish_job, renew_job_lease
@@ -125,7 +126,46 @@ def worker_poll_seconds(env):
     return interval
 
 
-def run_worker_loop(factory, runner, should_stop, *, poll_seconds=2, heartbeat_seconds=15, status=None):
+JOB_TIMEOUT_EXIT = 75
+
+
+def worker_attempt_seconds(env):
+    """Limit each claimed attempt; do not confuse a live lease with progress."""
+    try:
+        seconds = int(env.get("CONTEXT_DETECTIVE_WORKER_ATTEMPT_SECONDS", "600"))
+    except (TypeError, ValueError):
+        raise ValueError("worker attempt timeout must be 60–3600 whole seconds") from None
+    if not 60 <= seconds <= 3600:
+        raise ValueError("worker attempt timeout must be 60–3600 whole seconds")
+    return seconds
+
+
+@contextmanager
+def attempt_watchdog(seconds):
+    """Terminate this dedicated worker on deadline, without mutating the job.
+
+    Never attempt to kill a Python inference thread or release an active
+    lease while it may still be making writes. Terminate the process instead.
+    The existing database expiry/token rules handle uncertain commit outcomes.
+    """
+    if seconds is None:
+        yield
+        return
+    # A distinct exit status is machine-readable. Do not log or publish a
+    # status file here: a blocked logger, filesystem or DB must not delay exit.
+    timer = threading.Timer(seconds, os._exit, args=(JOB_TIMEOUT_EXIT,))
+    timer.daemon = True
+    timer.start()
+    try:
+        yield
+    finally:
+        timer.cancel()
+        # Never let this attempt's timer survive into another claim.
+        timer.join()
+
+
+def run_worker_loop(factory, runner, should_stop, *, poll_seconds=2, heartbeat_seconds=15,
+                    status=None, max_attempt_seconds=None):
     """Drain a claimed job on shutdown; never deliberately abandon its lease.
 
     The signal handler only sets a flag. Signals arriving during a claim
@@ -149,48 +189,51 @@ def run_worker_loop(factory, runner, should_stop, *, poll_seconds=2, heartbeat_s
                 time.sleep(min(remaining, .25))
             continue
         investigation_id, token, _ = claimed
-        observed("working")
-        stop_heartbeat = threading.Event()
+        # The max attempt budget covers the runner, terminal commit and
+        # heartbeat shutdown. It remains active during graceful drain.
+        with attempt_watchdog(max_attempt_seconds):
+            observed("working")
+            stop_heartbeat = threading.Event()
 
-        def heartbeat():
-            while not stop_heartbeat.wait(heartbeat_seconds):
-                try:
-                    with factory() as session:
-                        if not renew_job_lease(session, investigation_id, token):
-                            logging.warning("Job lease was lost")
-                            observed("degraded")
-                            return
-                    observed("working")
-                except Exception:
-                    # A transient error does not prove loss of authority.
-                    # Retry on the next tick; the DB prevents reviving
-                    # expired leases or extending a replacement's token.
-                    logging.warning("Job lease renewal failed; will retry")
-                    observed("degraded")
+            def heartbeat():
+                while not stop_heartbeat.wait(heartbeat_seconds):
+                    try:
+                        with factory() as session:
+                            if not renew_job_lease(session, investigation_id, token):
+                                logging.warning("Job lease was lost")
+                                observed("degraded")
+                                return
+                        observed("working")
+                    except Exception:
+                        # A transient error does not prove loss of authority.
+                        # Retry on the next tick; the DB prevents reviving
+                        # expired leases or extending a replacement's token.
+                        logging.warning("Job lease renewal failed; will retry")
+                        observed("degraded")
 
-        heartbeat_thread = threading.Thread(target=heartbeat, name="job-lease-heartbeat", daemon=True)
-        heartbeat_thread.start()
-        try:
+            heartbeat_thread = threading.Thread(target=heartbeat, name="job-lease-heartbeat", daemon=True)
+            heartbeat_thread.start()
             try:
-                report, error = runner.run(investigation_id, token)
-            except Exception:
-                # Provider/DB exceptions may include private claim data.
-                logging.error("Investigation processing failed")
-                report, error = None, {"code": "processing_failed", "message": "Investigation processing failed."}
-            # Keep the heartbeat active until completion commits, including
-            # during drain. The database fences stale attempts.
-            with factory() as session:
-                finalized = finish_job(session, investigation_id, token, report, error)
-                if not finalized:
-                    logging.warning("Job completion rejected: lease no longer valid")
-        finally:
-            stop_heartbeat.set()
-            heartbeat_thread.join(timeout=5)
-        if heartbeat_thread.is_alive():
-            # Never reuse the loop's captured job identity while an old
-            # heartbeat is still blocked in the database.
-            observed("degraded")
-            raise RuntimeError("job heartbeat did not stop; worker must restart")
+                try:
+                    report, error = runner.run(investigation_id, token)
+                except Exception:
+                    # Provider/DB exceptions may include private claim data.
+                    logging.error("Investigation processing failed")
+                    report, error = None, {"code": "processing_failed", "message": "Investigation processing failed."}
+                # Keep the heartbeat active until completion commits, including
+                # during drain. The database fences stale attempts.
+                with factory() as session:
+                    finalized = finish_job(session, investigation_id, token, report, error)
+                    if not finalized:
+                        logging.warning("Job completion rejected: lease no longer valid")
+            finally:
+                stop_heartbeat.set()
+                heartbeat_thread.join(timeout=5)
+            if heartbeat_thread.is_alive():
+                # Never reuse the loop's captured job identity while an old
+                # heartbeat is still blocked in the database.
+                observed("degraded")
+                raise RuntimeError("job heartbeat did not stop; worker must restart")
         observed("idle" if finalized else "degraded")
     observed("draining")
 
@@ -198,6 +241,7 @@ def run_worker_loop(factory, runner, should_stop, *, poll_seconds=2, heartbeat_s
 def main():
     validate_worker_configuration(os.environ)
     poll_seconds = worker_poll_seconds(os.environ)
+    max_attempt_seconds = worker_attempt_seconds(os.environ)
     shutdown_requested = False
 
     def request_shutdown(_signum, _frame):
@@ -257,7 +301,7 @@ def main():
         print("Offline evidence worker ready (pinned CLIP/NLI and local OCR; discovery disabled).", flush=True)
     try:
         run_worker_loop(factory, runner, lambda: shutdown_requested, poll_seconds=poll_seconds,
-                        status=status)
+                        status=status, max_attempt_seconds=max_attempt_seconds)
     except SQLAlchemyError:
         # A failed claim/finish may have committed. Leave the lease fencing
         # unchanged; fail for the supervisor instead of exposing DB details

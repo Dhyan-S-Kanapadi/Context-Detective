@@ -24,24 +24,13 @@ from .db import session_factory
 from .embeddings import ClipProvider, cache_or_link, validate_vector
 from .models import EvidenceSource, EvidencePassage, EvidenceImage, EmbeddingCache
 from .retrieval import retrieve_evidence, retrieve_image_origins
+from .pinned_models import CLIP_FILES, CLIP_SNAPSHOT
 
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 MISSIONS = (11,12,15,17)
 CATEGORIES = ("lander","flag","equipment")
 DATASET_ID = "nasa-apollo-retrieval-v1"
 MANIFEST_SHA256 = "cd15727559ee8859981f70302cd8d5cdd12dbae0faceca7d2490b965f68f4882"
-CLIP_SNAPSHOT = "models--sentence-transformers--clip-ViT-B-32/snapshots/afe976e3f4ea04b633edb0089a7e5088ddbe9212"
-CLIP_FILES = {
-    "0_CLIPModel/config.json": (4025, "f77ab2f54a03090c5dcac397670c254c39cd7a311611cafb5a79de3b07cd13ff"),
-    "0_CLIPModel/merges.txt": (524619, "9fd691f7c8039210e0fced15865466c65820d09b63988b0174bfe25de299051a"),
-    "0_CLIPModel/preprocessor_config.json": (316, "910e70b3956ac9879ebc90b22fb3bc8a75b6a0677814500101a4c072bd7857bd"),
-    "0_CLIPModel/pytorch_model.bin": (605266175, "a62934cf6216e42859223aed2df08b4f1bd0042cb31be80d2db5cd54f71c0d16"),
-    "0_CLIPModel/special_tokens_map.json": (389, "f8c0d6c39aee3f8431078ef6646567b0aba7f2246e9c54b8b99d55c22b707cbf"),
-    "0_CLIPModel/tokenizer_config.json": (1015, "c1b654c8f65282c4a3a9f6ab42ea41e940de0fe12e06a38fdd86534e889fa88e"),
-    "0_CLIPModel/vocab.json": (961143, "3f0c4f7d2086b61b38487075278ea9ed04edb53a03cbb045b86c27190fa8fb69"),
-    "config_sentence_transformers.json": (116, "7ce74d59a1f531a538d4daf3df7058d4a6ab724768da0929a38deabe90fabd3b"),
-    "modules.json": (122, "c05ee467d00d460b77a264597d9af76121e3e87300ae0777f3c8fdb9babaaa79"),
-}
 NAMESPACE = uuid.UUID("99787d90-c7d3-4d79-be44-2a0f4bf35245")
 
 

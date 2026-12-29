@@ -2,11 +2,13 @@
 
 Multimodal evidence verification using image and text retrieval.
 
-Status: milestone 1 foundation; only the local health endpoint is implemented.
+Status: local evidence-first backend beta. Public reports deliberately abstain; no production deployment.
+
+For the optional offline CLIP/NLI/OCR worker on Windows or Linux, see [local evidence stack](docs/LOCAL_EVIDENCE_STACK.md).
 
 ## Local foundation
 
-Milestone 1 implements only `GET /health`; planned investigation endpoints live in `contracts/openapi.yaml`.
+The lightweight default supports health and the investigation API/job foundation. Evidence worker features require explicit opt-in; the contract lives in `contracts/openapi.yaml`.
 
 ```powershell
 # Backend without Docker (Python 3.11+)

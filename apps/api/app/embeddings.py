@@ -11,8 +11,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from .models import EmbeddingCache, EvidenceEmbedding, EvidenceImage, EvidencePassage, EvidenceSource, Investigation, Job
 
-MODEL = "sentence-transformers/clip-ViT-B-32"
-REVISION = "afe976e3f4ea04b633edb0089a7e5088ddbe9212"
+from .pinned_models import CLIP_MODEL as MODEL, CLIP_REVISION as REVISION, verified_clip_snapshot
 DIMENSION = 512
 PREPROCESSING_VERSION = "clip-v1"
 SEGMENTATION_VERSION = "clip-77-token-v1"
@@ -84,12 +83,19 @@ def clip_dimension(model) -> int:
 
 class ClipProvider:
     """Lazy CPU-first Sentence Transformers adapter; weights load only here."""
-    def __init__(self, model: str = MODEL, revision: str = REVISION, cache_folder: str | None = None, batch_size: int = 16, device: str = "cpu"):
+    def __init__(self, model: str = MODEL, revision: str = REVISION, cache_folder: str | None = None, batch_size: int = 16, device: str = "cpu", *, verified_local_cache: str | None = None):
         try:
             from sentence_transformers import SentenceTransformer
         except ImportError as exc:
             raise RuntimeError("Install the embeddings extra to enable local CLIP embeddings.") from exc
-        self._model = SentenceTransformer(model, revision=revision, cache_folder=cache_folder, device=device)
+        if verified_local_cache is not None:
+            if (model, revision, device) != (MODEL, REVISION, "cpu"):
+                raise ValueError("verified local CLIP requires the pinned CPU model")
+            snapshot = verified_clip_snapshot(verified_local_cache)
+            self._model = SentenceTransformer(str(snapshot), device=device, local_files_only=True,
+                                              trust_remote_code=False)
+        else:
+            self._model = SentenceTransformer(model, revision=revision, cache_folder=cache_folder, device=device)
         self._model.eval(); self.batch_size = batch_size
         self.identity = EmbeddingIdentity(model, revision, clip_dimension(self._model), PREPROCESSING_VERSION)
         self.tokenizer = self._model._first_module().processor.tokenizer

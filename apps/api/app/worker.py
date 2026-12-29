@@ -9,7 +9,7 @@ from .models import EvidenceArtifact, Investigation, Job, UploadedAsset
 
 
 class DefaultRunner:
-    def __init__(self, factory=None, provider=None, upload_directory=None, discovery=None, evidence_store=None, use_image_query=False, image_discovery=None, context_report=False, verification_provider=None):
+    def __init__(self, factory=None, provider=None, upload_directory=None, discovery=None, evidence_store=None, use_image_query=False, image_discovery=None, context_report=False, verification_provider=None, ocr_provider=None):
         self.factory = factory
         self.provider = provider
         self.upload_directory = upload_directory
@@ -21,6 +21,7 @@ class DefaultRunner:
         if verification_provider is not None and not context_report:
             raise ValueError("verification proposals require context reports")
         self.verification_provider = verification_provider
+        self.ocr_provider = ocr_provider
 
     def run(self, investigation_id, lease_token=None):
         if self.factory and self.provider and self.upload_directory and lease_token:
@@ -50,6 +51,10 @@ class DefaultRunner:
                 raise ImageIntegrityError("uploaded image storage reference is invalid")
             owner, claim, timezone_name, created_at, sha = investigation.owner_scope, investigation.claim, investigation.timezone, investigation.created_at, asset.sha256
             expected_size, expected_media, expected_key = asset.byte_size, asset.media_type, asset.storage_key
+        ocr_result = None
+        ocr_vector = None
+        ocr_retrieval_status = "not_attempted"
+        ocr_hits = []
         with prepare_claim_image(claim, str(image_path), sha, created_at, timezone_name,
                                  expected_byte_size=expected_size, expected_media_type=expected_media) as (prepared, decoded_image):
             segments = self.provider.segment_text(prepared.claim.normalized_claim)
@@ -69,6 +74,42 @@ class DefaultRunner:
                 if len(encoded_images) != 1:
                     raise ValueError("embedding provider returned an incomplete image batch")
                 image_vector = validate_vector(encoded_images[0], self.provider.identity.dimension)
+            if self.ocr_provider is not None:
+                from .local_ocr import OcrResult, MAX_TEXT_CHARS, MAX_WORDS, MAX_PIXELS
+                try:
+                    candidate = self.ocr_provider.recognize(decoded_image)
+                    if (not isinstance(candidate, OcrResult)
+                            or candidate.status not in {"recognized", "empty", "unavailable", "timeout", "output_limit"}
+                            or not isinstance(candidate.text, str) or len(candidate.text) > MAX_TEXT_CHARS
+                            or len(candidate.text.split()) > MAX_WORDS
+                            or (candidate.status == "recognized") != bool(candidate.text.strip())
+                            or type(candidate.truncated) is not bool
+                            or not isinstance(candidate.width, int) or not isinstance(candidate.height, int)
+                            or min(candidate.width, candidate.height) < 0
+                            or candidate.width * candidate.height > MAX_PIXELS):
+                        raise ValueError("invalid OCR result")
+                    ocr_result = candidate
+                except Exception:
+                    # No raw OCR/provider exception or private image text in logs.
+                    ocr_result = OcrResult("unavailable")
+                if ocr_result.status == "recognized":
+                    try:
+                        ocr_segments = self.provider.segment_text(ocr_result.text)
+                        if not ocr_segments or len(ocr_segments) > 32:
+                            raise ValueError("OCR segment budget exceeded")
+                        ocr_vectors = []
+                        for start in range(0, len(ocr_segments), 16):
+                            batch = ocr_segments[start:start+16]
+                            encoded = self.provider.embed_texts(batch)
+                            if len(encoded) != len(batch):
+                                raise ValueError("OCR embedding incomplete")
+                            ocr_vectors.extend(validate_vector(row,self.provider.identity.dimension) for row in encoded)
+                        ocr_vector = validate_vector([sum(row[index] for row in ocr_vectors)
+                                                      for index in range(self.provider.identity.dimension)],
+                                                     self.provider.identity.dimension)
+                        ocr_retrieval_status = "ready"
+                    except Exception:
+                        ocr_retrieval_status = "unavailable"
         with self.factory.begin() as session:
             job = session.execute(select(Job).where(Job.investigation_id == investigation_id).with_for_update()).scalar_one_or_none()
             if not job or job.state != "running" or job.lease_token != lease_token or not job.lease_expires_at or job.lease_expires_at <= datetime.now(timezone.utc):
@@ -83,6 +124,34 @@ class DefaultRunner:
             if job.lease_expires_at <= datetime.now(timezone.utc):
                 return
             session.add(EvidenceArtifact(investigation_id=investigation_id, kind="stored_retrieval", payload={"candidates": [{"source_id": str(hit.source_id), "passage_id": str(hit.passage_id) if hit.passage_id else None, "image_id": str(hit.image_id) if hit.image_id else None, "score": hit.score} for hit in hits], "limitations": ["Similarity is not verification.", "Long-claim segment vectors are averaged."] if len(segments) > 1 else ["Similarity is not verification."]}))
+            if ocr_result is not None:
+                from dataclasses import asdict
+                import hashlib
+                payload = {"version": "verified-upload-ocr-v1", "attempt": job.attempt,
+                           "upload_sha256": sha, "engine": asdict(self.ocr_provider.identity),
+                           "status": ocr_result.status, "processed_width": ocr_result.width,
+                           "processed_height": ocr_result.height, "truncated": ocr_result.truncated,
+                           "local_retrieval_status": ocr_retrieval_status}
+                if ocr_result.status == "recognized":
+                    payload["text"] = ocr_result.text
+                    payload["text_sha256"] = hashlib.sha256(ocr_result.text.encode("utf-8")).hexdigest()
+                if ocr_vector is not None:
+                    # OCR is never a replacement for the original claim or an
+                    # outbound query. This is a separate local, bounded stream.
+                    ocr_hits = [hit for hit in retrieve_evidence(
+                        session, owner_scope=owner, identity=self.provider.identity,
+                        query_vector=ocr_vector, query_text=ocr_result.text, limit=3)
+                        if hit.passage_id is not None]
+                    if job.lease_expires_at <= datetime.now(timezone.utc):
+                        return
+                    session.add(EvidenceArtifact(investigation_id=investigation_id, kind="ocr_retrieval",
+                        payload={"version": "ocr-context-v1", "attempt": job.attempt, "upload_sha256": sha,
+                                 "query_sha256": payload["text_sha256"],
+                                 "candidates": [{"source_id": str(hit.source_id), "passage_id": str(hit.passage_id),
+                                                 "score": hit.score} for hit in ocr_hits],
+                                 "limitations": ["Recognized screenshot text is untrusted context only."]}))
+                    payload["local_retrieval_status"] = "completed"
+                session.add(EvidenceArtifact(investigation_id=investigation_id,kind="upload_ocr",payload=payload))
         current_hits = list(hits)
         discovery_unavailable = False
         discovery_incomplete = False
@@ -152,6 +221,10 @@ class DefaultRunner:
                                      "limitations": ["Image similarity is not original-byte identity or factual verification."]}))
             current_hits = interleave_image_context(current_hits, origins)
 
+        # Preserve both primary claim and independent image-origin ranking;
+        # OCR contributes at most three additional optional passage candidates.
+        if ocr_hits:
+            current_hits.extend(ocr_hits)
         if self.context_report:
             from .verification import build_context_report_snapshot
             from .image_provenance import image_observations
@@ -169,7 +242,9 @@ class DefaultRunner:
                     session, owner_scope=owner, hits=current_hits,
                     discovery_unavailable=discovery_unavailable,
                     discovery_incomplete=discovery_incomplete, image_origin_used=image_vector is not None,
-                    evidence_store=self.evidence_store, upload_sha256=sha)
+                    evidence_store=self.evidence_store, upload_sha256=sha,
+                    ocr_status=ocr_result.status if ocr_result else None,
+                    ocr_truncated=ocr_result.truncated if ocr_result else False)
                 if job.lease_expires_at <= datetime.now(timezone.utc):
                     return None
                 if self.verification_provider is None:
@@ -198,7 +273,9 @@ class DefaultRunner:
                     session, owner_scope=owner, hits=current_hits,
                     discovery_unavailable=discovery_unavailable,
                     discovery_incomplete=discovery_incomplete, image_origin_used=image_vector is not None,
-                    evidence_store=self.evidence_store, upload_sha256=sha)
+                    evidence_store=self.evidence_store, upload_sha256=sha,
+                    ocr_status=ocr_result.status if ocr_result else None,
+                    ocr_truncated=ocr_result.truncated if ocr_result else False)
                 if job.lease_expires_at <= datetime.now(timezone.utc):
                     return None
                 observations = image_observations(current_snapshot)

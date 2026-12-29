@@ -1,0 +1,15 @@
+# Explicit opt-in CPU worker; the default API/worker image remains lightweight.
+FROM python:3.12-slim-bookworm
+WORKDIR /app
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+COPY pyproject.toml ./
+COPY app ./app
+COPY alembic ./alembic
+COPY alembic.ini ./
+# CPU wheel from the official PyTorch CPU index, not the CUDA distribution.
+RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==2.7.1 \
+    && pip install --no-cache-dir . sentence-transformers==5.1.2 transformers==4.57.3 \
+          onnxruntime==1.32.0 tokenizers==0.22.2
+CMD ["python", "-m", "app.run_worker"]

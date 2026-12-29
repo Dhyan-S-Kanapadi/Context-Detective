@@ -14,6 +14,17 @@ def validate_worker_configuration(env):
     image_discovery = env.get("CONTEXT_DETECTIVE_IMAGE_DISCOVERY_ENABLED", "false").lower() == "true"
     context_report = env.get("CONTEXT_DETECTIVE_CONTEXT_REPORT_ENABLED", "false").lower() == "true"
     local_nli = env.get("CONTEXT_DETECTIVE_LOCAL_NLI_ENABLED", "false").lower() == "true"
+    local_ocr = env.get("CONTEXT_DETECTIVE_LOCAL_OCR_ENABLED", "false").lower() == "true"
+    offline = env.get("CONTEXT_DETECTIVE_OFFLINE_EVIDENCE_ENABLED", "false").lower() == "true"
+    if offline:
+        if web or image_discovery:
+            raise ValueError("offline evidence worker prohibits external discovery")
+        if not all((stored, image_query, context_report, local_nli, local_ocr)):
+            raise ValueError("offline evidence worker requires local retrieval, image query, context, NLI and OCR")
+        if env.get("HF_HUB_OFFLINE") != "1" or env.get("TRANSFORMERS_OFFLINE") != "1":
+            raise ValueError("offline evidence worker requires offline model settings")
+    if local_ocr and not stored:
+        raise ValueError("local OCR requires stored retrieval")
     if local_nli and not context_report:
         raise ValueError("local NLI requires context reports to be enabled")
     if context_report and not stored:
@@ -28,6 +39,8 @@ def validate_worker_configuration(env):
     if text_provider not in {"tavily", "wikimedia"}:
         raise ValueError("unsupported text-search provider")
     required = ["DATABASE_URL"]
+    if offline:
+        required.extend(("CONTEXT_DETECTIVE_VERIFIED_CLIP_CACHE", "CONTEXT_DETECTIVE_EVIDENCE_DIRECTORY"))
     if stored:
         required.append("CONTEXT_DETECTIVE_UPLOAD_DIRECTORY")
     if local_nli:
@@ -99,6 +112,7 @@ def build_public_image_discovery(factory, store, provider):
 
 def main():
     validate_worker_configuration(os.environ)
+    offline = os.getenv("CONTEXT_DETECTIVE_OFFLINE_EVIDENCE_ENABLED", "false").lower() == "true"
     factory = session_factory(os.environ["DATABASE_URL"])
     runner = DefaultRunner()
     if os.getenv("CONTEXT_DETECTIVE_STORED_RETRIEVAL_ENABLED", "false").lower() == "true":
@@ -111,7 +125,7 @@ def main():
         evidence_dir = os.getenv("CONTEXT_DETECTIVE_EVIDENCE_DIRECTORY", "").strip()
         if evidence_dir:
             from .evidence_storage import EvidenceStore
-            store = EvidenceStore(evidence_dir, create=web_enabled or image_enabled)
+            store = EvidenceStore(evidence_dir, create=offline or web_enabled or image_enabled)
         if web_enabled:
             text_provider = os.getenv("CONTEXT_DETECTIVE_TEXT_SEARCH_PROVIDER", "tavily")
             if text_provider == "wikimedia":
@@ -128,7 +142,15 @@ def main():
         if os.getenv("CONTEXT_DETECTIVE_LOCAL_NLI_ENABLED", "false").lower() == "true":
             from .local_nli import LocalNliProvider
             verification_provider = LocalNliProvider(os.environ["CONTEXT_DETECTIVE_NLI_MODEL_DIRECTORY"])
-        runner = DefaultRunner(factory, ClipProvider(cache_folder=os.getenv("HF_HOME")), os.environ["CONTEXT_DETECTIVE_UPLOAD_DIRECTORY"], discovery, store, use_image_query=os.getenv("CONTEXT_DETECTIVE_IMAGE_QUERY_ENABLED", "false").lower() == "true", image_discovery=image_discovery, context_report=os.getenv("CONTEXT_DETECTIVE_CONTEXT_REPORT_ENABLED", "false").lower() == "true", verification_provider=verification_provider)
+        ocr_provider = None
+        if os.getenv("CONTEXT_DETECTIVE_LOCAL_OCR_ENABLED", "false").lower() == "true":
+            from .local_ocr import LocalTesseract
+            ocr_provider = LocalTesseract(
+                executable=os.getenv("CONTEXT_DETECTIVE_TESSERACT_EXECUTABLE") or None,
+                tessdata_directory=os.getenv("CONTEXT_DETECTIVE_TESSDATA_DIRECTORY") or None)
+        runner = DefaultRunner(factory, ClipProvider(cache_folder=os.getenv("HF_HOME"), verified_local_cache=os.environ["CONTEXT_DETECTIVE_VERIFIED_CLIP_CACHE"] if offline else None), os.environ["CONTEXT_DETECTIVE_UPLOAD_DIRECTORY"], discovery, store, use_image_query=os.getenv("CONTEXT_DETECTIVE_IMAGE_QUERY_ENABLED", "false").lower() == "true", image_discovery=image_discovery, context_report=os.getenv("CONTEXT_DETECTIVE_CONTEXT_REPORT_ENABLED", "false").lower() == "true", verification_provider=verification_provider, ocr_provider=ocr_provider)
+    if offline:
+        print("Offline evidence worker ready (pinned CLIP/NLI and local OCR; discovery disabled).", flush=True)
     while True:
         with factory() as session:
             claimed = claim_job(session)

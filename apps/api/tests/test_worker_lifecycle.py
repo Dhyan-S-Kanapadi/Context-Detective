@@ -14,6 +14,7 @@ from app.db import session_factory
 from app.models import Investigation, Job
 from app.run_worker import worker_poll_seconds
 from app.worker import claim_job, finish_job, renew_job_lease
+from app.worker_health import STATUS_ENV, is_ready, read_status
 
 
 @pytest.mark.parametrize("raw", ["0", "-1", "nan", "inf", "61", "not-a-number"])
@@ -102,12 +103,14 @@ def wait_for(predicate, process, timeout=12):
     raise AssertionError("worker did not reach expected state")
 
 
-def worker_process(url, tmp_path, *, blocked=False, short_lease=False):
+def worker_process(url, tmp_path, *, blocked=False, short_lease=False, status_path=None):
     # Use the actual main/signal/poll/heartbeat implementation with a
     # deterministic blocking test runner; no production hook or external API.
     env = {k:v for k,v in os.environ.items() if not k.startswith("CONTEXT_DETECTIVE_")}
     env.update(DATABASE_URL=url, CONTEXT_DETECTIVE_WORKER_POLL_SECONDS="60",
                TEST_WORKER_DIR=str(tmp_path), TEST_SHORT_LEASE=str(int(short_lease)))
+    if status_path is not None:
+        env[STATUS_ENV] = str(status_path)
     if blocked:
         code = """
 import os,time
@@ -133,7 +136,8 @@ else:
     failed=False
     def transient_renew(*args,**kwargs):
         global failed
-        if not failed:
+        if (os.environ.get('CONTEXT_DETECTIVE_WORKER_STATUS_FILE')
+                and not (root/'allow_renew').exists()) or not failed:
             failed=True
             raise OSError('synthetic private claim detail')
         return real_renew(*args,**kwargs)
@@ -236,5 +240,55 @@ def test_forced_exit_reclaims_only_after_expiry(jobs,tmp_path):
             assert recovered[0]==first and recovered[1]!=token and recovered[2]==2
             assert not finish_job(session,first,token,None,{"code":"old"})
             assert finish_job(session,first,recovered[1],None,{"code":"recovered"})
+    finally:
+        stop_process(process)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux process identity required")
+def test_worker_status_tracks_real_queue_heartbeat_failure_recovery_and_drain(jobs,tmp_path):
+    factory, create, url = jobs
+    first = create()
+    status_path = tmp_path/"health"/"status.json"
+    process = worker_process(url,tmp_path,blocked=True,status_path=status_path)
+    try:
+        def state_is(state):
+            try:
+                return read_status(status_path)["state"]==state
+            except (OSError,ValueError):
+                return False
+        wait_for(lambda: state_is("degraded"),process)
+        assert not is_ready(status_path)
+        (tmp_path/"allow_renew").touch()
+        wait_for(lambda: state_is("working") and is_ready(status_path),process)
+        stamp = read_status(status_path)["monotonic_ns"]
+        wait_for(lambda: read_status(status_path)["monotonic_ns"]>stamp,process)
+        process.send_signal(signal.SIGTERM)
+        wait_for(lambda: state_is("draining"),process)
+        assert not is_ready(status_path)
+        (tmp_path/"release").touch()
+        assert process.wait(timeout=5)==0
+        assert state_is("stopped") and not is_ready(status_path)
+        with factory() as session:
+            assert session.get(Job,first).state=="finished"
+    finally:
+        stop_process(process)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux process identity required")
+def test_probe_rejects_paused_then_killed_idle_worker(jobs,tmp_path):
+    _, _, url = jobs
+    status_path = tmp_path/"health"/"status.json"
+    process = worker_process(url,tmp_path,status_path=status_path)
+    try:
+        wait_for(lambda: is_ready(status_path),process)
+        assert read_status(status_path)["state"]=="idle"
+        process.send_signal(signal.SIGSTOP)
+        wait_for(lambda: not is_ready(status_path),process)
+        process.send_signal(signal.SIGCONT)
+        wait_for(lambda: is_ready(status_path),process)
+        process.kill()
+        assert process.wait(timeout=5)==-signal.SIGKILL
+        assert read_status(status_path)["state"]=="idle"  # old disk record remains
+        assert not is_ready(status_path)
     finally:
         stop_process(process)

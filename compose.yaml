@@ -39,7 +39,14 @@ services:
     command: ["python", "-m", "app.run_worker"]
     # Give the current job a chance to finalize before Docker sends SIGKILL.
     stop_grace_period: 120s
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.worker_health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 180s
     environment:
+      CONTEXT_DETECTIVE_WORKER_STATUS_FILE: /tmp/context-detective-worker/status.json
       DATABASE_URL: postgresql+psycopg://context_detective:context_detective@db:5432/context_detective
       CONTEXT_DETECTIVE_UPLOAD_DIRECTORY: /app/runtime/uploads
     depends_on:

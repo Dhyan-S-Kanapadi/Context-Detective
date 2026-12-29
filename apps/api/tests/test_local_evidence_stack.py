@@ -20,6 +20,9 @@ def test_offline_compose_does_not_change_default_worker_or_public_ports():
     offline = override["services"]["worker"]
     assert "CONTEXT_DETECTIVE_OFFLINE_EVIDENCE_ENABLED" not in original["environment"]
     assert original["stop_grace_period"] == "120s"
+    assert original["healthcheck"]["test"] == ["CMD", "python", "-m", "app.worker_health"]
+    assert original["environment"]["CONTEXT_DETECTIVE_WORKER_STATUS_FILE"] == "/tmp/context-detective-worker/status.json"
+    assert "healthcheck" not in offline  # inherited from base
     assert "stop_grace_period" not in offline  # inherited from base
     assert override["networks"]["evidence_private"]["internal"] is True
     assert offline["networks"] == ["evidence_private"]

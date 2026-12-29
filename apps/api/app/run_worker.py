@@ -14,6 +14,9 @@ def validate_worker_configuration(env):
     image_discovery = env.get("CONTEXT_DETECTIVE_IMAGE_DISCOVERY_ENABLED", "false").lower() == "true"
     context_report = env.get("CONTEXT_DETECTIVE_CONTEXT_REPORT_ENABLED", "false").lower() == "true"
     local_nli = env.get("CONTEXT_DETECTIVE_LOCAL_NLI_ENABLED", "false").lower() == "true"
+    local_ocr = env.get("CONTEXT_DETECTIVE_LOCAL_OCR_ENABLED", "false").lower() == "true"
+    if local_ocr and not stored:
+        raise ValueError("local OCR requires stored retrieval")
     if local_nli and not context_report:
         raise ValueError("local NLI requires context reports to be enabled")
     if context_report and not stored:
@@ -128,7 +131,13 @@ def main():
         if os.getenv("CONTEXT_DETECTIVE_LOCAL_NLI_ENABLED", "false").lower() == "true":
             from .local_nli import LocalNliProvider
             verification_provider = LocalNliProvider(os.environ["CONTEXT_DETECTIVE_NLI_MODEL_DIRECTORY"])
-        runner = DefaultRunner(factory, ClipProvider(cache_folder=os.getenv("HF_HOME")), os.environ["CONTEXT_DETECTIVE_UPLOAD_DIRECTORY"], discovery, store, use_image_query=os.getenv("CONTEXT_DETECTIVE_IMAGE_QUERY_ENABLED", "false").lower() == "true", image_discovery=image_discovery, context_report=os.getenv("CONTEXT_DETECTIVE_CONTEXT_REPORT_ENABLED", "false").lower() == "true", verification_provider=verification_provider)
+        ocr_provider = None
+        if os.getenv("CONTEXT_DETECTIVE_LOCAL_OCR_ENABLED", "false").lower() == "true":
+            from .local_ocr import LocalTesseract
+            ocr_provider = LocalTesseract(
+                executable=os.getenv("CONTEXT_DETECTIVE_TESSERACT_EXECUTABLE") or None,
+                tessdata_directory=os.getenv("CONTEXT_DETECTIVE_TESSDATA_DIRECTORY") or None)
+        runner = DefaultRunner(factory, ClipProvider(cache_folder=os.getenv("HF_HOME")), os.environ["CONTEXT_DETECTIVE_UPLOAD_DIRECTORY"], discovery, store, use_image_query=os.getenv("CONTEXT_DETECTIVE_IMAGE_QUERY_ENABLED", "false").lower() == "true", image_discovery=image_discovery, context_report=os.getenv("CONTEXT_DETECTIVE_CONTEXT_REPORT_ENABLED", "false").lower() == "true", verification_provider=verification_provider, ocr_provider=ocr_provider)
     while True:
         with factory() as session:
             claimed = claim_job(session)

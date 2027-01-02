@@ -98,3 +98,16 @@ def test_same_record_but_different_excerpt_gets_independent_assessment():
     assert provider.calls == 2
     assert result["unique_assessments"] == 2
     assert result["groups"][-1]["pred_rejected"] == 1
+
+
+def test_window_policy_keeps_prior_three_rankings_exact(monkeypatch):
+    same = request()
+    strict = dict(case_id=1, policy="strict", expected="unannotated",
+                  gold_source_hit=False, gold_top10_hit=False, request=same)
+    baseline = [dict(strict, policy=p) for p in benchmark.POLICIES]
+    digest = benchmark.canonical_digest(baseline)
+    monkeypatch.setattr(benchmark, "BM25_BASELINE_SHA256", digest)
+    window = dict(strict, policy=benchmark.WINDOW_POLICY)
+    assert benchmark.verify_bm25_baseline(baseline + [window]) == digest
+    with pytest.raises(ValueError, match="BM25 baseline input drift"):
+        benchmark.verify_bm25_baseline(baseline[::-1] + [window])

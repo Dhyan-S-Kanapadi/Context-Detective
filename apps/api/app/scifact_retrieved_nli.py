@@ -20,6 +20,7 @@ from .scifact_retrieval_benchmark import (
     check_disposable, seed, prepare_lexical_cache, cached_search, source_id, relaxed_search,
 )
 from .scifact_bm25_benchmark import make_index, query_terms, POLICIES
+from .scifact_excerpt_benchmark import choose_window, passage_idf, verified_passages
 from .retrieval import retrieve_evidence
 from .verification import MAX_EXCERPT, ResolvedCitation
 from .verification_proposal import VerificationInput, run_proposal, provider_identity
@@ -31,6 +32,8 @@ SOURCE_LIMIT = 3
 COUNT_ANNOTATED = 40
 COUNT_UNANNOTATED = 20
 BASELINE_POLICIES = POLICIES[:2]
+BM25_BASELINE_SHA256 = "e45fdc6c3eb1ee6fef30cc9dc0223dac689714e5106aab9c14064f25c62b90d5"
+WINDOW_POLICY = "zero-hit-bm25-query-window"
 BASELINE_SHA256 = "76993f2cfcb899ce51bcd71f10093f6b1ca1d8fdc795c2a4700b8ea22589bc62"
 DECISIVE = {"supports", "contradicts", "conflicting"}
 
@@ -68,7 +71,7 @@ def choose_records(ranked):
     return selected
 
 
-def resolve_records(session, ranked):
+def resolve_records(session, ranked, *, query=None, idf=None):
     evidence = []
     for sid, pid in choose_records(ranked):
         record, source = session.execute(
@@ -79,7 +82,8 @@ def resolve_records(session, ranked):
         ).one()
         if hashlib.sha256(record.text.encode()).hexdigest() != record.content_hash:
             raise ValueError("stored passage hash mismatch")
-        excerpt = record.text[:MAX_EXCERPT]
+        excerpt = (record.text[:MAX_EXCERPT] if idf is None else
+                   choose_window(record.text, query, idf).excerpt)
         if not excerpt.strip():
             raise ValueError("blank excerpt")
         evidence.append(ResolvedCitation(str(pid), str(sid), "passage", record.content_hash,
@@ -88,7 +92,7 @@ def resolve_records(session, ranked):
     return tuple(evidence)
 
 
-def build_cases(session, sample, bm25_index):
+def build_cases(session, sample, bm25_index, *, idf=None):
     for index, row in enumerate(sample):
         query = row["claim"]
         strict = cached_search(session, query, return_records=True)
@@ -103,8 +107,12 @@ def build_cases(session, sample, bm25_index):
         fallback = strict or cached_search(session, query, relax=True, return_records=True)
         bm25 = strict or bm25_index.search(query_terms(session, query))
         gold = {str(source_id(int(k))) for k in row["evidence"]}
-        for policy, ranked in zip(POLICIES, (strict, fallback, bm25)):
-            evidence = resolve_records(session, ranked)
+        ranked_policies = list(zip(POLICIES, (strict, fallback, bm25)))
+        if idf is not None:
+            ranked_policies.append((WINDOW_POLICY, bm25))
+        for policy, ranked in ranked_policies:
+            evidence = resolve_records(session, ranked, query=query,
+                                       idf=idf if policy == WINDOW_POLICY else None)
             yield {
                 "case_id": row["id"], "policy": policy, "expected": expected_label(row),
                 "gold_source_hit": bool(gold & {e.source_id for e in evidence}),
@@ -129,6 +137,13 @@ def verify_baseline(cases):
     baseline = canonical_digest([c for c in cases if c["policy"] in BASELINE_POLICIES])
     if baseline != BASELINE_SHA256:
         raise ValueError("paired baseline input drift")
+    return baseline
+
+
+def verify_bm25_baseline(cases):
+    baseline = canonical_digest([c for c in cases if c["policy"] in POLICIES])
+    if baseline != BM25_BASELINE_SHA256:
+        raise ValueError("BM25 baseline input drift")
     return baseline
 
 
@@ -181,6 +196,7 @@ def main(argv=None):
     parser.add_argument("--xsmall-directory", required=True)
     parser.add_argument("--fever-directory", required=True)
     parser.add_argument("--confirm-disposable", action="store_true")
+    parser.add_argument("--query-aware-window", action="store_true")
     args = parser.parse_args(argv)
     try:
         url = os.environ.get("DATABASE_URL", "")
@@ -196,8 +212,15 @@ def main(argv=None):
                 index = make_index(session)
                 if index.n != passages:
                     raise ValueError("passage accounting mismatch")
-                cases = list(build_cases(session, sample, index))
+                idf = None
+                if args.query_aware_window:
+                    passages_by_id = verified_passages(session)
+                    if set(passages_by_id) != set(index.length):
+                        raise ValueError("passage accounting mismatch")
+                    idf = passage_idf(passages_by_id)
+                cases = list(build_cases(session, sample, index, idf=idf))
                 baseline_hash = verify_baseline(cases)
+                bm25_hash = verify_bm25_baseline(cases)
                 case_hash = canonical_digest(cases)
             finally:
                 session.rollback()
@@ -212,7 +235,8 @@ def main(argv=None):
             del provider
         print(json.dumps({"archive_sha256": ARCHIVE_SHA256, "case_sha256": case_hash,
                           "baseline_case_sha256": baseline_hash,
-                          "claims": len(sample), "policies": POLICIES, "corpus_documents": len(documents),
+                          "bm25_baseline_case_sha256": bm25_hash,
+                          "claims": len(sample), "policies": POLICIES + ((WINDOW_POLICY,) if args.query_aware_window else ()), "corpus_documents": len(documents),
                           "passages": passages, "results": results,
                           "scope": "lexical-only ranked passage diagnostic, no hidden-test or factual truth claim"}, sort_keys=True))
         return 0

@@ -456,3 +456,70 @@ full isolated regression 574 passes, four standard model skips,
 two regression warnings plus the retained recovery stderr deprecation.
 Actual Compose config, signed process smoke and synthetic recovery
 passed. The benchmark independently ran both real models.
+
+## Query-aware contiguous evidence window
+
+Frozen policy `idf-contiguous-window-v1`: keep every ranked record and
+its verified original text; select one maximal contiguous whitespace-
+token-bounded substring of at most 600 characters, maximizing the sum
+of corpus-only Unicode casefolded word IDF for distinct query words
+present. Ties choose earliest start, short passages preserved exactly;
+overlong individual tokens skipped, no partial-token window invented.
+No annotation, model score or test split enters excerpt selection.
+Offsets checked against the exact hash-verified stored passage. This
+is a lexical, not syntactic or semantic, selection policy.
+
+`python -m app.scifact_excerpt_benchmark --archive ../../data/benchmarks/scifact/official-data.tar.gz --confirm-disposable`
+from apps/api against a fresh disposable migrated DB. Actual same
+5,183-doc/9,883-passage corpus, 35,545 distinct casefolded terms in
+the window IDF dictionary; IDF construction 0.641s. Fixed train100/dev188
+annotated samples, same BM25 source rankings; actual prior prefix
+source/rationale counts matched exactly. DB rollback and shutdown passed.
+
+| Split | Top-3 prefix → window | Top-3 gains/losses | Top-10 prefix → window | Top-10 gains/losses |
+|---|---:|---:|---:|---:|
+| Train 100 | 30 → 36 | 9 / 3 | 41 → 47 | 9 / 3 |
+| Dev 188 | 56 → 69 | 16 / 3 | 79 → 94 | 17 / 2 |
+
+Dev 608/1759 returned passage windows had nonzero offsets; window
+selection p50/p95 7.4/13.1 ms per ranked query, excluding retrieval,
+IDF initialization and production overhead. Exact rationale containment
+remains limited; this measures the presence of annotated sentences, not
+truth or semantic entailment.
+
+Because containment improved, actual paired model comparison was run
+on the frozen 60 claims with
+`app.scifact_retrieved_nli --query-aware-window` and the existing
+archive, xsmall, FEVER and disposable-DB arguments. Prior strict/OR
+digest and the exact three-policy BM25 baseline digest
+`e45fdc6c3eb1ee6fef30cc9dc0223dac689714e5106aab9c14064f25c62b90d5`
+were verified before inference. The four-policy SHA-256 is
+`8763209955f3ef46de152bd5fc6f73ce4927239d64e6269a86d325e5c2645f56`.
+Both real pinned CPU models ran 179 nonempty calls each, 238 unique
+assessments; no provider failures; prior exact predictions reproduced.
+All 40 annotated cases:
+
+| Model | BM25 prefix match / differ / unknown | BM25 window match / differ / unknown |
+|---|---:|---:|
+| xsmall | 9 / 12 / 19 | 9 / 14 / 17 |
+| FEVER | 10 / 6 / 24 | 11 / 9 / 20 |
+
+FEVER window gold-source-hit (31) 8/8/15; absent-source (9) 3/1/5.
+xsmall window gold-source-hit 6/12/13; absent 3/2/4. Unannotated 20:
+xsmall 12 and FEVER 7 decisive under both BM25 excerpt policies;
+not false-positive labels. Pooled nonempty CPU p50/p95 256/354 ms
+(xsmall) and 1749/2369 ms (FEVER), includes all distinct policies,
+not serving latency. Private seed rollback and DB shutdown passed.
+
+**Decision:** window selection improved evidence containment but did
+not improve either verifier's reliability: FEVER got one additional
+annotation match and three additional disagreements. Do not promote
+the window or model to runtime. Further tiny lexical tweaks on this
+same dev sample are not a substitute for a representative, independent
+verifier evaluation. Use these results to motivate a bounded stronger
+provider comparison with cost/privacy controls, while preserving the
+existing public abstention. No paid calls. Seven new tests (including
+sliding-window brute-force parity and exact prior digest guard), 13
+focused tests, actual fresh full isolated validator 581 passed, four
+standard model skips; separate real model run above. Compose config,
+signed process smoke and synthetic recovery passed.

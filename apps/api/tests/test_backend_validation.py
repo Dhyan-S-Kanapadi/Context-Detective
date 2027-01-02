@@ -67,12 +67,18 @@ def test_rendered_compose_gate_rejects_unsafe_changes():
     offline["volumes"] = [{"type": "bind", "target": "/app/models", "read_only": True}]
     offline["environment"].update(CONTEXT_DETECTIVE_OFFLINE_EVIDENCE_ENABLED="true",
                                   CONTEXT_DETECTIVE_WEB_DISCOVERY_ENABLED="false",
-                                  CONTEXT_DETECTIVE_IMAGE_DISCOVERY_ENABLED="false")
+                                  CONTEXT_DETECTIVE_IMAGE_DISCOVERY_ENABLED="false",
+                                  ORT_DISABLE_TELEMETRY="1", HF_HUB_DISABLE_TELEMETRY="1")
     validation.check_compose(base, evidence)
     for key, value in (("stop_grace_period", "3s"), ("ports", [{"host_ip": "0.0.0.0"}]),
                        ("networks", {"default": None}), ("healthcheck", {"test": ["CMD", "true"]})):
         changed = deepcopy(evidence)
         changed["services"]["worker"][key] = value
+        with pytest.raises(ValueError):
+            validation.check_compose(base, changed)
+    for key in ("ORT_DISABLE_TELEMETRY", "HF_HUB_DISABLE_TELEMETRY"):
+        changed = deepcopy(evidence)
+        changed["services"]["worker"]["environment"][key] = "0"
         with pytest.raises(ValueError):
             validation.check_compose(base, changed)
     changed = deepcopy(base)

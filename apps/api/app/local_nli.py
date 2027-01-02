@@ -14,6 +14,7 @@ import threading
 import time
 from typing import Callable
 
+from .model_privacy import require_model_privacy
 from .verification import MAX_VERIFICATION_EVIDENCE
 from .verification_proposal import (
     MAX_CITATIONS_PER_CHECK, VerificationInput, VerificationUnavailable, VerifierIdentity,
@@ -87,6 +88,7 @@ class LocalNliProvider:
     def __init__(self, model_directory: str, budget_seconds: float = 30.0):
         if not math.isfinite(budget_seconds) or not 1 <= budget_seconds <= 60:
             raise ValueError("NLI budget must be between 1 and 60 seconds")
+        require_model_privacy()
         try:
             import numpy as np
             import onnxruntime as ort

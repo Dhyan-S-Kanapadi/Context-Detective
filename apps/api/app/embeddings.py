@@ -11,6 +11,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from .models import EmbeddingCache, EvidenceEmbedding, EvidenceImage, EvidencePassage, EvidenceSource, Investigation, Job
 from .image_formats import SUPPORTED_IMAGE_FORMATS, SUPPORTED_IMAGE_MEDIA
+from .model_privacy import require_model_privacy
 
 from .pinned_models import CLIP_MODEL as MODEL, CLIP_REVISION as REVISION, verified_clip_snapshot
 DIMENSION = 512
@@ -85,6 +86,7 @@ def clip_dimension(model) -> int:
 class ClipProvider:
     """Lazy CPU-first Sentence Transformers adapter; weights load only here."""
     def __init__(self, model: str = MODEL, revision: str = REVISION, cache_folder: str | None = None, batch_size: int = 16, device: str = "cpu", *, verified_local_cache: str | None = None):
+        require_model_privacy()
         try:
             from sentence_transformers import SentenceTransformer
         except ImportError as exc:

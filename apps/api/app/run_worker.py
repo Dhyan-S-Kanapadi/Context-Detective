@@ -9,6 +9,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from .db import runtime_session_factory as session_factory
 from .worker import DefaultRunner, claim_job, finish_job, renew_job_lease
 from .worker_health import WorkerStatus, configured_path
+from .model_privacy import TELEMETRY_OPTOUTS
 
 
 def validate_worker_configuration(env):
@@ -26,7 +27,7 @@ def validate_worker_configuration(env):
             raise ValueError("offline evidence worker prohibits external discovery")
         if not all((stored, image_query, context_report, local_nli, local_ocr)):
             raise ValueError("offline evidence worker requires local retrieval, image query, context, NLI and OCR")
-        if env.get("HF_HUB_OFFLINE") != "1" or env.get("TRANSFORMERS_OFFLINE") != "1":
+        if any(env.get(key) != "1" for key in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", *TELEMETRY_OPTOUTS)):
             raise ValueError("offline evidence worker requires offline model settings")
     if local_ocr and not stored:
         raise ValueError("local OCR requires stored retrieval")

@@ -4,6 +4,7 @@ No Docker daemon, provider credentials, downloaded models or existing database
 are used. Docker Compose v2 is required for config rendering only.
 """
 import argparse
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -88,6 +89,29 @@ def clean_environment():
                   "MKL_NUM_THREADS": "2", "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
 
 
+def run_logged_command(argv, label, *, output, cwd, env, timeout=120, json_stdout=False):
+    """Keep structured stdout exact; preserve warnings separately in stderr."""
+    with ExitStack() as stack:
+        log = stack.enter_context((output / (label + ".log")).open("xb"))
+        stderr = (stack.enter_context((output / (label + ".stderr.log")).open("xb"))
+                  if json_stdout else subprocess.STDOUT)
+        process = subprocess.Popen([str(x) for x in argv], cwd=cwd, env=env,
+                                   stdout=log, stderr=stderr, start_new_session=True)
+        try:
+            code = process.wait(timeout=timeout)
+        except BaseException:
+            # Pytest and smoke can start child processes. Terminate the
+            # isolated process group rather than leaving them behind.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+            raise
+    if code:
+        raise RuntimeError(f"{label} failed; inspect its log")
+
+
 def run(args):
     if sys.platform != "linux" or os.geteuid() == 0 or not __debug__:
         raise ValueError("run on Linux as an unprivileged user, with Python assertions enabled")
@@ -96,23 +120,9 @@ def run(args):
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     env = clean_environment()
 
-    def command(argv, label, *, cwd=API, add_env=None, timeout=120):
-        with (output / (label + ".log")).open("xb") as log:
-            process = subprocess.Popen([str(x) for x in argv], cwd=cwd, env=env | (add_env or {}),
-                                       stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-            try:
-                code = process.wait(timeout=timeout)
-            except BaseException:
-                # Pytest and smoke can start child processes. Terminate the
-                # isolated process group rather than leaving them behind.
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                process.wait()
-                raise
-        if code:
-            raise RuntimeError(f"{label} failed; inspect its log")
+    def command(argv, label, *, cwd=API, add_env=None, timeout=120, json_stdout=False):
+        run_logged_command(argv, label, output=output, cwd=cwd,
+                           env=env | (add_env or {}), timeout=timeout, json_stdout=json_stdout)
 
     compose = [Path(args.compose_bin).resolve(strict=True)] if args.compose_bin else ["docker", "compose"]
     # Use a clean, explicit env file and project name; config does not start containers.
@@ -168,7 +178,7 @@ def run(args):
         command([sys.executable, "tests/production_process_smoke.py", "--work-dir", output / "smoke",
                  "--confirm-disposable"], "smoke-result",
                 add_env={"DATABASE_URL": smoke_url,
-                         "CONTEXT_DETECTIVE_WORKER_STATUS_FILE": str(output / "smoke-status/status.json")})
+                         "CONTEXT_DETECTIVE_WORKER_STATUS_FILE": str(output / "smoke-status/status.json")}, json_stdout=True)
         smoke = json.loads((output / "smoke-result.log").read_text())
         status_path = output / "smoke-status/status.json"
         from app.worker_health import read_status
@@ -187,7 +197,7 @@ def run(args):
             command([sys.executable, "tests/recovery_drill.py", "--pg-bin", pg,
                      "--work-dir", output / "recovery", "--confirm-disposable"], "recovery-result",
                     add_env={"DATABASE_URL": recovery_source,
-                             "RECOVERY_RESTORE_DATABASE_URL": recovery_target}, timeout=240)
+                             "RECOVERY_RESTORE_DATABASE_URL": recovery_target}, timeout=240, json_stdout=True)
             summary["recovery_drill"] = json.loads((output / "recovery-result.log").read_text())
     finally:
         # Stop only the newly initialized data directory, never a caller's DB.

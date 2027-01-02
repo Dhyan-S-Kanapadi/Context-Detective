@@ -47,7 +47,7 @@ The command runs:
 The launcher does not reuse DATABASE_URL, POSTGRES_TEST_DATABASE_URL, model or
 provider environment variables from the caller. All credentials used here are
 throwaway. Never use this command to validate an existing customer database.
-The log directory is private by default; do not publish logs wholesale.
+Structured smoke and recovery JSON stdout stays in the result log, while stderr warnings are retained in separate .stderr.log files; nonzero exit still fails validation. The log directory is private by default; do not publish logs wholesale.
 Force-killing the launcher may prevent cleanup; inspect only the throwaway
 cluster before manually stopping it. A nonzero exit or missing summary is a
 failed check, not a pass.

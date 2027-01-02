@@ -334,3 +334,78 @@ Final fresh isolated validator with recovery: 565 passed, 4 explicit
 standard real-model skips, 2 preexisting warnings, real Compose configuration,
 signed two-user API/worker smoke, stopped readiness and synthetic restore
 passed. Actual pinned models separately executed above.
+
+## BM25 low-cost lexical ranking candidate
+
+Predeclared before scoring: fixed standard BM25 parameters k1=1.2 and
+b=0.75, document unit = current stored passage, corpus-only document
+frequency, term frequency = count of positions in each PostgreSQL
+English-normalized tsvector lexeme. Passage length is the sum of these
+frequencies, including normalized stop-word handling; no embedding
+model, fees, test-label tuning, or outside corpus. Deduplicate query terms
+from `to_tsvector('english', :query)`, require at least two distinct terms
+for fallback, score matching passages with positive Robertson IDF, tie
+by passage UUID. Keep every nonempty existing strict ranking untouched.
+Compare identical strict and zero-hit OR baselines against zero-hit BM25,
+on the fixed prior 100 annotated train and all 188 annotated dev claims.
+The dev set is already observed and not a hidden holdout. Both baselines
+have the same query/source parity checks for their first three cases each.
+
+Measure gold source hits at first record, first three distinct sources
+within the top-ten records, and any top-ten record, as well as MRR and
+macro source recall. In addition measure exact annotation-text
+containment: all complete sentences of any single annotated rationale
+from one gold document must occur in a single returned passage's first
+600 characters (casefold and whitespace normalization only), at first
+three supplied distinct sources or any top-ten record. Gold source hit
+does not imply passage support, this deliberately strict containment
+metric is not a semantic judgment and may undercount paraphrases or
+evidence split across passages. The same actual DB corpus bytes and
+excerpt rule apply to all policies. Ranking time includes prior strict
+lookup and the BM25 query normalization/index scoring but excludes
+initial index construction; private in-memory benchmark only, not
+production service latency, memory/scale or retrieval deployment.
+
+```bash
+# Fresh migrated private benchmark DB, never customer DB.
+cd apps/api
+python -m app.scifact_bm25_benchmark --archive ../../data/benchmarks/scifact/official-data.tar.gz --confirm-disposable
+```
+
+Actual Dec 30, 2026 benchmark run: 5,183 abstracts / 9,883 stored
+passages, 41,943 distinct normalized terms, mean length 75.29 terms;
+private index construction 4.71 s. Both exact baseline source rankings
+passed parity on the first three fixed queries per split. Transaction
+rolled back and the private PostgreSQL server stopped.
+
+| Split | Policy | Top-1 gold | Top-3 supplied gold | Top-10 gold | Top-3 exact rationale | Top-10 exact rationale |
+|---|---|---:|---:|---:|---:|---:|
+| Train 100 | Strict | 11 | 11 | 11 | 6 | 6 |
+| Train 100 | OR fallback | 45 | 61 | 76 | 20 | 30 |
+| Train 100 | BM25 fallback | 73 | 86 | 90 | 30 | 41 |
+| Dev 188 | Strict | 14 | 14 | 14 | 7 | 7 |
+| Dev 188 | OR fallback | 73 | 110 | 138 | 36 | 52 |
+| Dev 188 | BM25 fallback | 127 | 156 | 170 | 56 | 79 |
+
+Dev macro gold-source recall@10 improved from 71.76% to 88.96%, MRR
+0.505 to 0.760. Dev cached OR p50/p95 122/419 ms versus in-memory BM25
+32/68 ms, including strict lookup, excluding index setup and excluding
+storage/serving costs; not runtime latency. Train MRR 0.545 to 0.797.
+OR and BM25 returned records on all annotated cases. Exact rationale
+coverage at three supplied sources remains only 56/188 despite stronger
+ranking. This is a promising evaluation candidate, not a runtime promotion:
+test the actual verifier with those retrieved excerpts and a frozen
+query-aware excerpt selection policy; assess missing/conflicting evidence
+and independent data before making any decisive public verdict. No paid
+APIs, no dense-vector baseline, no model inference in this benchmark.
+
+Five focused ranker/containment tests passed. Initial full validator had
+570 passes, four intentional model skips, but its JSON parser failed
+because a real dependency deprecation warning on recovery stderr was
+merged into stdout. Fixed separation, retaining warnings and exit checks.
+Two new process regression tests cover valid structured stdout with
+stderr and rejection of nonzero exit. Fresh final full validator:
+572 passes, four intentional model skips, three dependency deprecation
+warnings (two jsonschema, one Starlette/httpx); actual Compose config,
+signed two-user process smoke, stopped readiness and synthetic paired
+restore all passed. The actual recovery warning was retained separately.

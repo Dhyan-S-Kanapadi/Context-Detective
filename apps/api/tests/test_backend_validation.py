@@ -79,3 +79,23 @@ def test_rendered_compose_gate_rejects_unsafe_changes():
     changed["services"]["api"]["ports"][0]["host_ip"] = "0.0.0.0"
     with pytest.raises(ValueError):
         validation.check_compose(changed, evidence)
+
+
+def test_structured_process_stdout_is_not_corrupted_by_stderr(tmp_path):
+    import json
+    import os
+    import sys
+    validation.run_logged_command(
+        [sys.executable, "-c", 'import sys; print("warning", file=sys.stderr); print("{\\"ok\\": true}")'],
+        "result", output=tmp_path, cwd=tmp_path, env=dict(os.environ), json_stdout=True)
+    assert json.loads((tmp_path / "result.log").read_text()) == {"ok": True}
+    assert (tmp_path / "result.stderr.log").read_text().strip() == "warning"
+
+
+def test_structured_process_nonzero_exit_is_not_accepted(tmp_path):
+    import os
+    import sys
+    with pytest.raises(RuntimeError, match="failed"):
+        validation.run_logged_command(
+            [sys.executable, "-c", 'print("{}"); raise SystemExit(3)'],
+            "failed", output=tmp_path, cwd=tmp_path, env=dict(os.environ), json_stdout=True)

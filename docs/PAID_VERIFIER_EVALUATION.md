@@ -101,3 +101,77 @@ on unknown billing outcome. Require durable reservation accounting,
 per-owner and global quotas, authorization for provider disclosure, and
 review before production runtime wiring. No keys, provider selection,
 charges or deployment in this checkpoint.
+
+## Mocked Responses-wire pilot (December 30, 2026)
+
+A candidate pilot now has a bounded public-only corpus and an executable
+offline wire rehearsal, not a live provider integration. References used:
+[Responses create](https://developers.openai.com/api/reference/resources/responses/methods/create),
+[input token count](https://developers.openai.com/api/reference/resources/responses/subresources/input_tokens/methods/count),
+[structured text outputs](https://developers.openai.com/api/docs/guides/structured-outputs),
+[cache billing and explicit breakpoint mode](https://developers.openai.com/api/docs/guides/prompt-caching),
+[Luna](https://developers.openai.com/api/docs/models/gpt-6-luna),
+[Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra).
+Both model aliases are documented; this does not establish account access,
+stable snapshots, retention configuration or relative accuracy.
+
+```bash
+cd apps/api
+python -m app.paid_verifier_pilot --archive ../../data/benchmarks/scifact/official-data.tar.gz --mock
+```
+
+The CLI accepts only the verified public archive; it deterministically
+selects 10 gold supports, 10 gold contradicts, and 20 cited-insufficient
+cases from the previously evaluated dev cohorts, at most three excerpts.
+No private uploaded text and no user-selected dataset. This is a small
+development diagnostic, not an independent holdout. Sample order, local
+expected labels and payload digest are frozen:
+`88bffe6213451e497fb5d7dabe6d6661ffed2e9de6617e68ec763ac204bea567`.
+The mock request contains only claim and ephemeral evidence ID/excerpt,
+never case labels, source URLs, owner data, images, OCR or upload hashes.
+Read-only exact quote grounding reuses the existing gate; all other
+aspects are populated locally as unknown. No public verdict changes.
+
+The candidate wire format uses a structured claim-only JSON schema,
+small bounded text inputs, low reasoning effort, no tools, disabled
+truncation, foreground nonstreaming standard-tier requests, no response
+storage and explicit prompt-cache mode without breakpoints. This last
+setting is material: ordinary cache writes can cost more than uncached
+input. The mock rehearses the documented token-count and responses
+endpoints. It reserves the full estimated 4,096 input + 4,096 output
+(includes reasoning) token budget before even preflight. Limit request
+and response bytes, reject bad preflight count, malformed/duplicate JSON,
+unknown price tier/model, unexpected cache/potential tool charges and
+unverified token totals. Known usage is settled even on an unusable
+model response; token overruns are counted and halt, unknown billing
+retains the reservation and halts. No automatic retries. Negative tests
+cover timeouts, cache writes, unsupported model/tier, overrun, no budget,
+forged citations and refusals. The module requires an exact
+`httpx.MockTransport`; it never accepts a live transport, credentials,
+environment proxies or orders a real API request.
+
+For 40 calls per candidate, the conservative **text generation estimate**
+at the prior verified rates, assuming no cache writes, normal region and
+standard tier, is Luna $0.098304 and Terra $0.98304, combined $1.081344.
+The proposed pilot budget is **up to US$2 for all 80 public-only calls**
+subject to user authorization, actual account availability, current
+token-count endpoint charge/behavior, provider billing configuration,
+rates and taxes. This is not a real invoice or guaranteed vendor hard
+cap, and does not include any preflight charge if applicable. Before a
+live pilot, confirm preflight pricing, actual output/token accounting,
+data terms, account/project restrictions and exact model availability;
+do not activate a real transport based solely on the mock test. No
+new billing account or credential lookup/creation is needed for the
+mock. A real pilot must have separate scope/approval and should stop
+on first unknown billing or protocol discrepancy.
+
+Actual offline CLI ran the same 40 official cases for each candidate
+(80 mocked generation requests plus 80 mocked preflights). Every canned
+answer was inconclusive by construction; no cost, quality, tokenization,
+or provider availability measured. Illustrative simulated spend
+$0.0108/$0.108, not measured prices or invoices; no actual paid calls.
+33 focused tests (23 new wire/protocol tests + 10 existing ledger
+tests) passed. Actual full isolated validation: 604 passes, four standard
+model skips, three regression dependency warnings plus retained recovery
+stderr warning. Real signed API/worker process smoke, Compose rendering
+and synthetic paired recovery passed. No runtime or shared contract wiring.

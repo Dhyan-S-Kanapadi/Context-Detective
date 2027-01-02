@@ -72,7 +72,9 @@ def check_compose(base, evidence):
             or evidence["networks"]["evidence_private"].get("internal") is not True
             or worker["environment"].get("CONTEXT_DETECTIVE_OFFLINE_EVIDENCE_ENABLED") != "true"
             or worker["environment"].get("CONTEXT_DETECTIVE_WEB_DISCOVERY_ENABLED") != "false"
-            or worker["environment"].get("CONTEXT_DETECTIVE_IMAGE_DISCOVERY_ENABLED") != "false"):
+            or worker["environment"].get("CONTEXT_DETECTIVE_IMAGE_DISCOVERY_ENABLED") != "false"
+            or any(worker["environment"].get(key) != "1"
+                   for key in ("ORT_DISABLE_TELEMETRY", "HF_HUB_DISABLE_TELEMETRY"))):
         raise ValueError("offline evidence worker is not isolated")
     mounts = [mount for mount in worker["volumes"] if mount.get("target") == "/app/models"]
     if len(mounts) != 1 or mounts[0].get("read_only") is not True or mounts[0].get("type") != "bind":
@@ -85,7 +87,7 @@ def clean_environment():
     env = {key: os.environ[key] for key in
            ("PATH", "HOME", "LANG", "LC_ALL", "LD_LIBRARY_PATH") if key in os.environ}
     return env | {"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",
-                  "HF_HUB_DISABLE_TELEMETRY": "1", "OMP_NUM_THREADS": "2",
+                  "HF_HUB_DISABLE_TELEMETRY": "1", "ORT_DISABLE_TELEMETRY": "1", "OMP_NUM_THREADS": "2",
                   "MKL_NUM_THREADS": "2", "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
 
 

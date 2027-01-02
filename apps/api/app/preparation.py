@@ -8,11 +8,12 @@ from pathlib import Path
 import imagehash
 from PIL import Image, UnidentifiedImageError
 
+from .image_formats import SUPPORTED_IMAGE_FORMATS, SUPPORTED_IMAGE_MEDIA
 from .pipeline_types import PreparedClaim, QueryBundle
 from .storage import MAX_UPLOAD_BYTES
 
 MAX_IMAGE_PIXELS = 40_000_000
-SUPPORTED_MEDIA = {"PNG": "image/png", "JPEG": "image/jpeg", "WEBP": "image/webp"}
+SUPPORTED_MEDIA = SUPPORTED_IMAGE_MEDIA
 
 
 class ImageIntegrityError(ValueError):
@@ -40,16 +41,18 @@ def prepare_claim_image(claim: str, image_path: str, image_sha256: str,
         raise ImageIntegrityError("uploaded image does not match stored integrity metadata")
 
     try:
-        with Image.open(io.BytesIO(original)) as image:
+        with Image.open(io.BytesIO(original), formats=SUPPORTED_IMAGE_FORMATS) as image:
             media = SUPPORTED_MEDIA.get(image.format)
             if (media is None or (expected_media_type is not None and media != expected_media_type)
                     or image.width * image.height > MAX_IMAGE_PIXELS):
                 raise ImageIntegrityError("unsupported or oversized uploaded image")
             image.verify()
-        with Image.open(io.BytesIO(original)) as image:
+        with Image.open(io.BytesIO(original), formats=SUPPORTED_IMAGE_FORMATS) as image:
             image.load()
             decoded = image.copy()
-    except (UnidentifiedImageError, OSError, SyntaxError, Image.DecompressionBombError) as exc:
+    except UnidentifiedImageError as exc:
+        raise ImageIntegrityError("unsupported or invalid uploaded image") from exc
+    except (OSError, SyntaxError, Image.DecompressionBombError) as exc:
         raise ImageIntegrityError("uploaded image could not be safely decoded") from exc
 
     try:

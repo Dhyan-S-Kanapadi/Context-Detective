@@ -19,6 +19,7 @@ from .scifact_retrieval_benchmark import (
     ARCHIVE_SHA256, OWNER, IDENTITY, VECTOR, LIMIT, load_archive, prepare,
     check_disposable, seed, prepare_lexical_cache, cached_search, source_id, relaxed_search,
 )
+from .scifact_bm25_benchmark import make_index, query_terms, POLICIES
 from .retrieval import retrieve_evidence
 from .verification import MAX_EXCERPT, ResolvedCitation
 from .verification_proposal import VerificationInput, run_proposal, provider_identity
@@ -29,7 +30,8 @@ SEED = "scifact-ranked-passage-v1"
 SOURCE_LIMIT = 3
 COUNT_ANNOTATED = 40
 COUNT_UNANNOTATED = 20
-POLICIES = ("strict", "zero-hit-or-fallback")
+BASELINE_POLICIES = POLICIES[:2]
+BASELINE_SHA256 = "76993f2cfcb899ce51bcd71f10093f6b1ca1d8fdc795c2a4700b8ea22589bc62"
 DECISIVE = {"supports", "contradicts", "conflicting"}
 
 
@@ -86,7 +88,7 @@ def resolve_records(session, ranked):
     return tuple(evidence)
 
 
-def build_cases(session, sample):
+def build_cases(session, sample, bm25_index):
     for index, row in enumerate(sample):
         query = row["claim"]
         strict = cached_search(session, query, return_records=True)
@@ -99,8 +101,9 @@ def build_cases(session, sample):
             if [sid for sid, _ in cached_search(session, query, relax=True, return_records=True)] != relaxed_search(session, query):
                 raise ValueError("relaxed source parity differs")
         fallback = strict or cached_search(session, query, relax=True, return_records=True)
+        bm25 = strict or bm25_index.search(query_terms(session, query))
         gold = {str(source_id(int(k))) for k in row["evidence"]}
-        for policy, ranked in zip(POLICIES, (strict, fallback)):
+        for policy, ranked in zip(POLICIES, (strict, fallback, bm25)):
             evidence = resolve_records(session, ranked)
             yield {
                 "case_id": row["id"], "policy": policy, "expected": expected_label(row),
@@ -122,6 +125,13 @@ def canonical_digest(cases):
     return hashlib.sha256(json.dumps(records, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def verify_baseline(cases):
+    baseline = canonical_digest([c for c in cases if c["policy"] in BASELINE_POLICIES])
+    if baseline != BASELINE_SHA256:
+        raise ValueError("paired baseline input drift")
+    return baseline
+
+
 def assess_prediction(provider, request):
     assessment = run_proposal(provider, request)
     if assessment.get("public_verdict") != "insufficient_evidence":
@@ -141,7 +151,7 @@ def assess_cases(cases, provider):
     previous = {}
     groups, runtimes = {}, []
     for c in cases:
-        key = (c["case_id"], tuple(e.evidence_id for e in c["request"].evidence))
+        key = (c["case_id"], tuple((e.evidence_id, e.record_hash, e.excerpt) for e in c["request"].evidence))
         if key not in previous:
             started = time.monotonic()
             previous[key] = assess_prediction(provider, c["request"])
@@ -183,7 +193,11 @@ def main(argv=None):
             try:
                 passages = seed(session, documents)
                 prepare_lexical_cache(session)
-                cases = list(build_cases(session, sample))
+                index = make_index(session)
+                if index.n != passages:
+                    raise ValueError("passage accounting mismatch")
+                cases = list(build_cases(session, sample, index))
+                baseline_hash = verify_baseline(cases)
                 case_hash = canonical_digest(cases)
             finally:
                 session.rollback()
@@ -197,6 +211,7 @@ def main(argv=None):
             results.append(assess_cases(cases, provider))
             del provider
         print(json.dumps({"archive_sha256": ARCHIVE_SHA256, "case_sha256": case_hash,
+                          "baseline_case_sha256": baseline_hash,
                           "claims": len(sample), "policies": POLICIES, "corpus_documents": len(documents),
                           "passages": passages, "results": results,
                           "scope": "lexical-only ranked passage diagnostic, no hidden-test or factual truth claim"}, sort_keys=True))

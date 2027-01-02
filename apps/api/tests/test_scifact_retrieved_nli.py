@@ -72,3 +72,29 @@ def test_fabricated_quote_rejected_by_real_grounding():
         def propose(self, given):
             return Provider().propose(given).replace("evidence sentence","fake quote")
     assert benchmark.assess_prediction(Invented(), request()) == "rejected"
+
+
+def test_bm25_policy_preserves_exact_frozen_baseline(monkeypatch):
+    same = request()
+    strict = dict(case_id=1, policy="strict", expected="unannotated",
+                  gold_source_hit=False, gold_top10_hit=False, request=same)
+    fallback = dict(strict, policy="zero-hit-or-fallback")
+    bm25 = dict(strict, policy="zero-hit-bm25-fallback")
+    digest = benchmark.canonical_digest([strict, fallback])
+    monkeypatch.setattr(benchmark, "BASELINE_SHA256", digest)
+    assert benchmark.verify_baseline([strict, fallback, bm25]) == digest
+    with pytest.raises(ValueError, match="baseline input drift"):
+        benchmark.verify_baseline([strict, dict(fallback, gold_top10_hit=True), bm25])
+
+
+def test_same_record_but_different_excerpt_gets_independent_assessment():
+    first = request()
+    second = replace(first, evidence=(replace(first.evidence[0], excerpt="different sentence"),))
+    cases = [dict(case_id=1, policy=policy, expected="unannotated",
+                  gold_source_hit=False, gold_top10_hit=False, request=req)
+             for policy, req in zip(benchmark.POLICIES, (first, first, second))]
+    provider = Provider()
+    result = benchmark.assess_cases(cases, provider)
+    assert provider.calls == 2
+    assert result["unique_assessments"] == 2
+    assert result["groups"][-1]["pred_rejected"] == 1

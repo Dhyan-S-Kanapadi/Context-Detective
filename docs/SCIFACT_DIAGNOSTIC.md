@@ -409,3 +409,50 @@ stderr and rejection of nonzero exit. Fresh final full validator:
 warnings (two jsonschema, one Starlette/httpx); actual Compose config,
 signed two-user process smoke, stopped readiness and synthetic paired
 restore all passed. The actual recovery warning was retained separately.
+
+## Paired BM25 retrieved-passage verifier diagnostic
+
+The same frozen 60 claims (40 annotated, 20 unannotated), lexical
+corpus and passage/600-character prefix bounds were replayed; the
+strict and zero-hit OR baseline projection must hash to exactly
+`76993f2cfcb899ce51bcd71f10093f6b1ca1d8fdc795c2a4700b8ea22589bc62`
+before any model inference. A third policy preserves nonempty strict
+ranking and uses the fixed BM25 index described above on strict misses.
+The combined canonical input SHA-256 is
+`e45fdc6c3eb1ee6fef30cc9dc0223dac689714e5106aab9c14064f25c62b90d5`.
+Actual isolated seed: 5,183 documents, 9,883 passages. Exact stored
+passage hash and three prior strict/OR parity checks passed; rollback
+and private PostgreSQL shutdown succeeded. Both hash-pinned CPU models
+were initialized separately after rollback. Identical per-claim inputs
+were deduplicated including ordered record identity, hash and excerpt;
+178 unique assessments, 119 nonempty model calls per model, no failures.
+
+| Ranking | Annotated gold source supplied /40 | Gold source in top ten /40 | xsmall match / differ / unknown | FEVER match / differ / unknown |
+|---|---:|---:|---:|---:|
+| Strict | 1 | 1 | 0 / 0 / 40 | 1 / 0 / 39 |
+| OR fallback | 21 | 27 | 9 / 14 / 17 | 10 / 5 / 25 |
+| BM25 fallback | 31 | 36 | 9 / 12 / 19 | 10 / 6 / 24 |
+
+OR baseline results reproduced exactly. On BM25 gold-source-hit cases
+(31), xsmall matched 6, differed 11, abstained 14; FEVER matched 7,
+differed 5, abstained 19. On nine without supplied annotated source,
+xsmall 3/1/5, FEVER 3/1/5. On 20 unannotated open-corpus cases,
+decisive proposal counts OR to BM25: xsmall 8 to 12, FEVER 7 to 7.
+These are not measured false positives. Pooled nonempty CPU p50/p95
+across the distinct paired requests: xsmall 263/331 ms, FEVER
+1737/2082 ms (not production latency).
+
+**Conclusion:** stronger retrieval alone does not improve annotation
+match count or establish a reliable verifier. FEVER produced fewer
+wrong-label proposals than xsmall but BM25 did not improve FEVER
+accuracy; one additional label disagreement. Source hit is not
+rationale containment, and annotation match is not proof of truth.
+Next evaluate predeclared, query-aware bounded contiguous excerpt
+selection without annotation-derived windows, and later independent
+data/representative evidence absence. No runtime changes, no paid
+calls, no public verdict or publishing decision. Two added focused
+tests for frozen baseline and excerpt-aware assessment deduplication;
+full isolated regression 574 passes, four standard model skips,
+two regression warnings plus the retained recovery stderr deprecation.
+Actual Compose config, signed process smoke and synthetic recovery
+passed. The benchmark independently ran both real models.

@@ -28,3 +28,40 @@ def test_oracle_rejects_invalid_rationale_index():
     with pytest.raises(ValueError, match="reference"):
         oracle_cases([{"doc_id": 1, "abstract": ["gold"]}],
                      [{"id": 1, "claim": "claim", "evidence": {"1": [{"label": "SUPPORT", "sentences": [-1]}]}}])
+
+
+def test_fever_oracle_adapter_preserves_conflict_and_shared_deadline(monkeypatch):
+    from app.scifact_oracle_nli import FeverOracleProvider
+    from app.verification_eval import evaluate_dataset
+    corpus = [{"doc_id": 1, "abstract": ["supports"]}, {"doc_id": 2, "abstract": ["contradicts"]}]
+    rows = [{"id": 1, "claim": "claim", "evidence": {
+        "1": [{"label": "SUPPORT", "sentences": [0]}],
+        "2": [{"label": "CONTRADICT", "sentences": [0]}]}}]
+    dataset, _ = oracle_cases(corpus, rows)
+    calls = []
+    provider = object.__new__(FeverOracleProvider)
+    def score(premise, claim, deadline):
+        calls.append((premise, claim, deadline))
+        return ("entailment" if premise == "supports" else "contradiction", 2.0)
+    monkeypatch.setattr(provider, "score", score)
+    result = evaluate_dataset(dataset, "validation", provider)
+    assert result["correct"] == 1
+    assert result["confusion"]["conflicting"]["conflicting"] == 1
+    assert calls[0][:2] == ("supports", "claim") and calls[1][:2] == ("contradicts", "claim")
+    assert calls[0][2] == calls[1][2]
+    assert result["provider"]["pipeline_version"] == "fever-oracle-eval-v1"
+
+
+@pytest.mark.parametrize("score,expected", [(None, "unknown"), (("neutral", 0.0), "unknown"),
+                                           (("contradiction", 4.0), "contradicts")])
+def test_fever_oracle_adapter_does_not_invent_missing_evidence(monkeypatch, score, expected):
+    from app.scifact_oracle_nli import FeverOracleProvider
+    from app.verification_eval import evaluate_dataset
+    corpus = [{"doc_id": 1, "abstract": ["evidence"]}]
+    rows = [{"id": 1, "claim": "claim", "evidence": {"1": [{"label": "SUPPORT", "sentences": [0]}]}}]
+    dataset, _ = oracle_cases(corpus, rows)
+    provider = object.__new__(FeverOracleProvider)
+    monkeypatch.setattr(provider, "score", lambda *args: score)
+    result = evaluate_dataset(dataset, "validation", provider)
+    assert result["confusion"]["supports"][expected] == 1
+    assert result["correct"] == 0

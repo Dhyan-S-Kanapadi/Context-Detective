@@ -136,3 +136,52 @@ PostgreSQL. The concurrent initial regression exposed a test-only race where
 a worker marker existed before its contents were written; atomically publishing
 the marker removed that race without weakening lifecycle assertions. No runtime
 worker code was modified.
+
+## Task-specific FEVER candidate comparison (Dec 29, 2026)
+
+The experimental `--provider fever` CLI option adapts the existing pinned
+`MoritzLaurer/DeBERTa-v3-base-mnli-fever-anli` model (see
+[VERIFICATION.md](VERIFICATION.md) for license, revision and seven exact
+artifact hashes) to the **same** proposal aggregator and citation grounding
+gate as the xsmall baseline. It remains evaluation-only. All seven safe
+local files, including the 368,877,646-byte safetensors artifact, were
+re-downloaded and verified. CPU-only PyTorch 2.7.1, Transformers 4.57.3 and
+SentencePiece 0.2.1 were installed in the private evaluation environment.
+No model data, corpus or inference credentials are committed.
+
+Run both with the identical archive and model directories from `apps/api`:
+
+```bash
+HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 \
+python -m app.scifact_oracle_nli --archive ../../data/benchmarks/scifact/official-data.tar.gz \
+  --model-directory ../../models/nli_deberta_xsmall --provider xsmall
+HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 \
+python -m app.scifact_oracle_nli --archive ../../data/benchmarks/scifact/official-data.tar.gz \
+  --model-directory ../../models/fever_deberta --provider fever
+```
+
+Actual runs, both on the same 186-case official dev oracle set (canonical
+case SHA-256 `075718cdb84eb881f5ca4d06a5c6feb869fa9bb55e6ccb2eb7f27d702c263dd9`,
+112 unannotated and two over-budget examples excluded):
+
+| Model | Correct / 186 | Unknown | Incorrect non-unknown | Non-unknown correct | Local CPU latency p50/p95 |
+|---|---:|---:|---:|---:|---:|
+| xsmall | 69 (37.1%) | 101 | 16 | 69/85 (81.2%) | 72/212 ms |
+| FEVER/ANLI candidate | 81 (43.5%) | 94 | 11 | 81/92 (88.0%) | 447/966 ms |
+
+Both returned zero rejected/unavailable assessments. Candidate confusion:
+gold support (123): 44 support, 6 contradict, 1 conflicting, 72 unknown;
+gold contradiction (63): 37 contradict, 4 support, 22 unknown. The improvement
+is real on this supplied-evidence diagnostic, but the candidate is slower,
+gets fewer than half of all cases correct, and makes 11 incorrect non-unknown
+proposals. There are no labeled unknown examples in this subset. No inference
+threshold was fitted, no model was promoted to runtime, and no public factual
+or image verdict was qualified. A predeclared evaluation on representative
+and unknown/negative retrieved evidence is required before runtime
+consideration, alongside full hybrid retrieval and latency validation.
+
+Final isolated release validator with the recovery drill: 547 passed, four
+explicit real-model skips, two existing warnings; actual separate API/worker
+process smoke, Compose rendering and synthetic recovery passed. The candidate
+inference results above are from separately executed real CPU-model runs,
+not the standard offline regression.

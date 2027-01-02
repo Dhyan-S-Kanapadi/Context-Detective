@@ -6,12 +6,35 @@ No thresholds are tuned on the official labeled development split.
 """
 import argparse
 from collections import Counter
+import hashlib
 import json
 import sys
+import time
 
 from .scifact_retrieval_benchmark import ARCHIVE_SHA256, load_archive
 from .verification_eval import MAX_PREMISES, MAX_EXCERPT, evaluate_dataset, validate_dataset
-from .local_nli import LocalNliProvider
+from .local_nli import LocalNliProvider, proposal_from_classifier
+from .verification_fever_candidate import FeverCandidate, MODEL, REVISION, MODEL_SHA256
+from .verification_proposal import VerifierIdentity, VerificationInput
+
+
+class FeverOracleProvider(FeverCandidate):
+    """Evaluation adapter only; never registered in the worker runtime.
+
+    Reuse exactly the existing proposal aggregation and grounding semantics.
+    The model's argmax string is already mapped by its pinned label order;
+    no confidence threshold, selection or calibration uses the dev labels.
+    """
+    identity = VerifierIdentity(MODEL, REVISION, MODEL_SHA256, "fever-oracle-eval-v1")
+
+    def propose(self, request: VerificationInput) -> str:
+        deadline = time.monotonic() + self.budget_seconds
+
+        def classify(premise, claim):
+            scored = self.score(premise, claim, deadline)
+            return scored[0] if scored is not None else None
+
+        return proposal_from_classifier(request, classify)
 
 
 def oracle_cases(corpus, claims):
@@ -61,12 +84,18 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", required=True)
     parser.add_argument("--model-directory", required=True)
+    parser.add_argument("--provider", choices=("xsmall", "fever"), default="xsmall",
+                        help="offline diagnostic only; never changes runtime settings")
     args = parser.parse_args(argv)
     try:
         dataset, skipped = oracle_cases(*load_archive(args.archive, "dev"))
-        model = LocalNliProvider(args.model_directory)
+        provider_type = LocalNliProvider if args.provider == "xsmall" else FeverOracleProvider
+        model = provider_type(args.model_directory)
         result = evaluate_dataset(dataset, "validation", model)
-        result.update(archive_sha256=ARCHIVE_SHA256, excluded=skipped,
+        canonical = json.dumps(dataset.model_dump(mode="json"), ensure_ascii=False, sort_keys=True,
+                               separators=(",", ":")).encode()
+        result.update(archive_sha256=ARCHIVE_SHA256, dataset_sha256=hashlib.sha256(canonical).hexdigest(),
+                      excluded=skipped,
                       scope="annotated supplied gold rationale only, no unknown-class evaluation or factual/image verdict")
         print(json.dumps(result, sort_keys=True))
         return 0

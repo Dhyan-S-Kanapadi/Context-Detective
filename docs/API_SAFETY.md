@@ -163,6 +163,22 @@ Upload validation now checks the explicit 40-million-pixel bound before
 image verification/finalization, matching worker preparation. Both the
 Pillow warning range (40–80 million pixels) and decompression-bomb error
 range reject the upload with HTTP 413, removing the temporary input and
-not queuing an investigation. The existing 10 MiB compressed-size limit
-also remains in force. HTTP server-level multipart admission limits and
-full decoded-image validation at worker preparation are separate controls.
+not queuing an investigation. The existing 10 MiB image-byte limit also remains in force. Full decoded-image
+validation at worker preparation is a separate control.
+
+The protected investigation POST authenticates before examining the
+declared body length. It rejects a malformed or duplicate Content-Length
+as a safe 400 and a declared request over 11 MiB as a safe 413, without
+consuming the body. The cap includes the multipart envelope, allowing
+1 MiB of overhead above the existing 10 MiB image limit (including the
+permitted claim and timezone fields). A bounded ASGI receive wrapper also
+counts **actual** bytes even for an unknown/chunked or inaccurate declared
+length. On overflow it stops forwarding bytes to the multipart parser,
+closes partially spooled files through the parser's error path, and returns
+the same generic 413 error before database access or original persistence.
+Authentication failure still returns 401 before reading the body. These
+are application-layer admission controls, not global memory guarantees;
+configure the reverse proxy and HTTP server for connection limits, request
+header/size limits, timeouts and rate/concurrency limits before public use.
+No shared schema or frontend change. A standalone synthetic private
+Uvicorn check is available via `python scripts/smoke_request_limit.py`.

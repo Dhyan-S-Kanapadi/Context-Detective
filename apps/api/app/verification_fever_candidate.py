@@ -19,6 +19,7 @@ from .verification_calibration import (
 from .verification_candidate import DATASET_SHA256
 from .verification_eval import MAX_DATASET_BYTES, validate_dataset
 from .verification_proposal import VerificationUnavailable
+from .model_privacy import require_model_privacy
 
 MODEL = "MoritzLaurer/DeBERTa-v3-base-mnli-fever-anli"
 REVISION = "6f5cf0a2b59cabb106aca4c287eed12e357e90eb"
@@ -67,6 +68,7 @@ class FeverCandidate:
     budget_seconds = 30
 
     def __init__(self, directory):
+        require_model_privacy()
         root = verify_files(directory)
         os.environ["HF_HUB_OFFLINE"] = "1"
         os.environ["TRANSFORMERS_OFFLINE"] = "1"

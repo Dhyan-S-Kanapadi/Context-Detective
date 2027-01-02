@@ -67,7 +67,8 @@ def test_rendered_compose_gate_rejects_unsafe_changes():
     offline["volumes"] = [{"type": "bind", "target": "/app/models", "read_only": True}]
     offline["environment"].update(CONTEXT_DETECTIVE_OFFLINE_EVIDENCE_ENABLED="true",
                                   CONTEXT_DETECTIVE_WEB_DISCOVERY_ENABLED="false",
-                                  CONTEXT_DETECTIVE_IMAGE_DISCOVERY_ENABLED="false")
+                                  CONTEXT_DETECTIVE_IMAGE_DISCOVERY_ENABLED="false",
+                                  ORT_DISABLE_TELEMETRY="1", HF_HUB_DISABLE_TELEMETRY="1")
     validation.check_compose(base, evidence)
     for key, value in (("stop_grace_period", "3s"), ("ports", [{"host_ip": "0.0.0.0"}]),
                        ("networks", {"default": None}), ("healthcheck", {"test": ["CMD", "true"]})):
@@ -75,7 +76,32 @@ def test_rendered_compose_gate_rejects_unsafe_changes():
         changed["services"]["worker"][key] = value
         with pytest.raises(ValueError):
             validation.check_compose(base, changed)
+    for key in ("ORT_DISABLE_TELEMETRY", "HF_HUB_DISABLE_TELEMETRY"):
+        changed = deepcopy(evidence)
+        changed["services"]["worker"]["environment"][key] = "0"
+        with pytest.raises(ValueError):
+            validation.check_compose(base, changed)
     changed = deepcopy(base)
     changed["services"]["api"]["ports"][0]["host_ip"] = "0.0.0.0"
     with pytest.raises(ValueError):
         validation.check_compose(changed, evidence)
+
+
+def test_structured_process_stdout_is_not_corrupted_by_stderr(tmp_path):
+    import json
+    import os
+    import sys
+    validation.run_logged_command(
+        [sys.executable, "-c", 'import sys; print("warning", file=sys.stderr); print("{\\"ok\\": true}")'],
+        "result", output=tmp_path, cwd=tmp_path, env=dict(os.environ), json_stdout=True)
+    assert json.loads((tmp_path / "result.log").read_text()) == {"ok": True}
+    assert (tmp_path / "result.stderr.log").read_text().strip() == "warning"
+
+
+def test_structured_process_nonzero_exit_is_not_accepted(tmp_path):
+    import os
+    import sys
+    with pytest.raises(RuntimeError, match="failed"):
+        validation.run_logged_command(
+            [sys.executable, "-c", 'print("{}"); raise SystemExit(3)'],
+            "failed", output=tmp_path, cwd=tmp_path, env=dict(os.environ), json_stdout=True)

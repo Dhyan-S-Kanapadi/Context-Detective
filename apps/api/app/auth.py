@@ -19,6 +19,10 @@ from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
 from fastapi import Request
 from fastapi.routing import APIRoute
 from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException
+from starlette.formparsers import MultiPartException
+
+from .request_limits import BodyBudget, declared_body_status, request_limit_response
 
 ALGORITHM = "RS256"
 REQUIRED_SCOPE = "context-detective:investigate"
@@ -195,7 +199,19 @@ class AuthenticatedRoute(APIRoute):
             else:
                 raise AuthenticationRequired()
             request.state.authenticated_owner = owner
-            return await handler(request)
+            if request.method != "POST":
+                return await handler(request)
+            # Authentication precedes even the declared-length check. The
+            # protected POST currently accepts exactly one investigation upload.
+            if (status := declared_body_status(request)) is not None:
+                return request_limit_response(status)
+            budget = BodyBudget()
+            try:
+                return await handler(budget.wrap(request))
+            except (HTTPException, MultiPartException):
+                if budget.exceeded:
+                    return request_limit_response(413)
+                raise
         return protected
 
 

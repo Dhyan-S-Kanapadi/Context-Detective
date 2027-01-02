@@ -15,6 +15,7 @@ from sqlalchemy import select
 from .db import session_factory
 from .evidence_repository import SourceInput, UncertainCommitError, commit_with_finalized_files, create_source_with_records
 from .evidence_storage import MAX_BYTES, EvidenceStore
+from .image_formats import SUPPORTED_IMAGE_FORMATS, SUPPORTED_IMAGE_MEDIA
 from .models import EvidenceSource
 
 SCHEMA_VERSION = 1
@@ -107,8 +108,8 @@ def _validated_path(value, field: str) -> Path:
 
 
 def _image_details(path: Path) -> tuple[str, int, int]:
-    with Image.open(path) as image:
-        return {"PNG": "image/png", "JPEG": "image/jpeg", "WEBP": "image/webp"}[image.format], image.width, image.height
+    with Image.open(path, formats=SUPPORTED_IMAGE_FORMATS) as image:
+        return SUPPORTED_IMAGE_MEDIA[image.format], image.width, image.height
 
 
 def _fingerprint(record: dict) -> str:

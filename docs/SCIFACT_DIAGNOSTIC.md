@@ -248,3 +248,278 @@ Actual Compose rendering, signed two-user API/worker process smoke, stopped
 worker readiness and synthetic paired backup/restore passed; private
 PostgreSQL shutdown was verified. These checks do not imply production
 deployment or real-model accuracy.
+
+## Ranked corpus passages with actual text inference
+
+Predeclared evaluation-only policy: hash-order the official dev claim IDs
+with seed `scifact-ranked-passage-v1`, select first 40 annotated and 20
+unannotated claims without using model scores. Same fixed 5,183-abstract
+corpus and existing chunker/lexical rank. Compare strict retrieval with the
+zero-hit OR fallback, preserving every nonempty strict ranking. Retrieve
+the same top ten ranked passage records; select first three source-distinct
+records in their ranked order. Read the exact private benchmark DB rows and
+verify passage hashes; use first 600 characters as the current citable
+excerpt rule (not necessarily a complete annotated rationale).
+The first three cases check exact strict record ranking against the actual
+retrieval function, and relaxed source ranking against the uncached
+experimental query. All corpus inserts roll back before model inference.
+No vector rows, no model-based query selection, no private or live data.
+
+Score identical inputs using each pinned local model and the existing
+proposal/grounding gate. The same strict/fallback input within a claim
+is assessed once per model. Report separately annotated claims with a gold
+source among the three supplied excerpts, annotated claims without one,
+and unannotated claims. An annotated source hit is not evidence that its
+retrieved excerpt contains the annotated rationale; a proposal agreeing
+with the annotation does not prove factual correctness, and disagreement
+without a gold hit is not proof the retrieved passage is false. Unknown
+annotation on an open corpus is not a gold unknown label. Unannotated
+non-unknown proposals are counts, **not** false-positive labels. Empty
+retrieval is an honest unknown without a model call. No thresholds tuned,
+no held-out or hybrid/visual quality claim, no runtime promotion.
+
+```bash
+# Fresh migrated private loopback database only. DATABASE_URL must use
+# context_benchmark_scifact_<unique>; this command rolls back all inserts.
+cd apps/api
+HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 \
+python -m app.scifact_retrieved_nli \
+  --archive ../../data/benchmarks/scifact/official-data.tar.gz \
+  --xsmall-directory ../../models/nli_deberta_xsmall \
+  --fever-directory ../../models/fever_deberta --confirm-disposable
+```
+
+Actual Dec 30, 2026 run: 60 frozen claims, 5,183 corpus abstracts,
+9,883 indexed passages; identical canonical ranked-excerpt input SHA-256
+`76993f2cfcb899ce51bcd71f10093f6b1ca1d8fdc795c2a4700b8ea22589bc62`
+for both providers. Exact strict passage parity and relaxed source parity
+passed on the first three fixed cases. Both policies were scored on the
+same inputs; 119 unique claim/context assessments, 60 actual model calls
+per provider because 59 strict contexts were empty and the single nonempty
+strict context was reused. The private DB transaction rolled back before
+inference; verified it remained empty and the private server stopped.
+
+| Retrieval | Cases with nonempty context / 60 | Annotated gold source within supplied 3 / 40 | Gold within top 10 records / 40 |
+|---|---:|---:|---:|
+| Strict | 1 | 1 | 1 |
+| Zero-hit OR fallback | 60 | 21 | 27 |
+
+Fallback proposals compared to published annotations:
+
+| Cohort | Model | Agrees with annotation | Differs from annotation | Unknown |
+|---|---|---:|---:|---:|
+| Annotated, gold source in excerpts (21) | xsmall | 2 | 10 | 9 |
+| Annotated, gold source in excerpts (21) | FEVER | 5 | 5 | 11 |
+| Annotated, no gold source in excerpts (19) | xsmall | 7 | 4 | 8 |
+| Annotated, no gold source in excerpts (19) | FEVER | 5 | 0 | 14 |
+| Unannotated (20) | xsmall | N/A | N/A | 12 |
+| Unannotated (20) | FEVER | N/A | N/A | 13 |
+
+Across 40 annotated claims, 9 vs 10 matched annotations, 14 vs 5 differed,
+17 vs 25 unknown. Among the unannotated 20, xsmall produced 8 non-unknown
+(7 contradict, 1 conflicting), FEVER 7 (4 contradict, 3 support); these
+are not measured false positives. Strict 59/60 empty, so the xsmall
+baseline was all unknown; FEVER matched one annotated support claim and
+abstained on the other 59. Neither had provider/grounding failures.
+Nonempty context p50/p95 CPU proposal latency: xsmall 281/459 ms,
+FEVER 2012/3126 ms. This is the first actual text-only ranked corpus
+retrieval plus pinned-model comparison, not end-to-end image verification.
+Evidence quality and retrieval ranking remain material bottlenecks;
+the added recall still produces irrelevant or incomplete context, and
+even gold document presence does not imply gold rationale. Do not
+promote the fallback or either verifier to a decisive public verdict.
+
+Four new focused tests; combined focused run 22 passed and one DB-only skip.
+Final fresh isolated validator with recovery: 565 passed, 4 explicit
+standard real-model skips, 2 preexisting warnings, real Compose configuration,
+signed two-user API/worker smoke, stopped readiness and synthetic restore
+passed. Actual pinned models separately executed above.
+
+## BM25 low-cost lexical ranking candidate
+
+Predeclared before scoring: fixed standard BM25 parameters k1=1.2 and
+b=0.75, document unit = current stored passage, corpus-only document
+frequency, term frequency = count of positions in each PostgreSQL
+English-normalized tsvector lexeme. Passage length is the sum of these
+frequencies, including normalized stop-word handling; no embedding
+model, fees, test-label tuning, or outside corpus. Deduplicate query terms
+from `to_tsvector('english', :query)`, require at least two distinct terms
+for fallback, score matching passages with positive Robertson IDF, tie
+by passage UUID. Keep every nonempty existing strict ranking untouched.
+Compare identical strict and zero-hit OR baselines against zero-hit BM25,
+on the fixed prior 100 annotated train and all 188 annotated dev claims.
+The dev set is already observed and not a hidden holdout. Both baselines
+have the same query/source parity checks for their first three cases each.
+
+Measure gold source hits at first record, first three distinct sources
+within the top-ten records, and any top-ten record, as well as MRR and
+macro source recall. In addition measure exact annotation-text
+containment: all complete sentences of any single annotated rationale
+from one gold document must occur in a single returned passage's first
+600 characters (casefold and whitespace normalization only), at first
+three supplied distinct sources or any top-ten record. Gold source hit
+does not imply passage support, this deliberately strict containment
+metric is not a semantic judgment and may undercount paraphrases or
+evidence split across passages. The same actual DB corpus bytes and
+excerpt rule apply to all policies. Ranking time includes prior strict
+lookup and the BM25 query normalization/index scoring but excludes
+initial index construction; private in-memory benchmark only, not
+production service latency, memory/scale or retrieval deployment.
+
+```bash
+# Fresh migrated private benchmark DB, never customer DB.
+cd apps/api
+python -m app.scifact_bm25_benchmark --archive ../../data/benchmarks/scifact/official-data.tar.gz --confirm-disposable
+```
+
+Actual Dec 30, 2026 benchmark run: 5,183 abstracts / 9,883 stored
+passages, 41,943 distinct normalized terms, mean length 75.29 terms;
+private index construction 4.71 s. Both exact baseline source rankings
+passed parity on the first three fixed queries per split. Transaction
+rolled back and the private PostgreSQL server stopped.
+
+| Split | Policy | Top-1 gold | Top-3 supplied gold | Top-10 gold | Top-3 exact rationale | Top-10 exact rationale |
+|---|---|---:|---:|---:|---:|---:|
+| Train 100 | Strict | 11 | 11 | 11 | 6 | 6 |
+| Train 100 | OR fallback | 45 | 61 | 76 | 20 | 30 |
+| Train 100 | BM25 fallback | 73 | 86 | 90 | 30 | 41 |
+| Dev 188 | Strict | 14 | 14 | 14 | 7 | 7 |
+| Dev 188 | OR fallback | 73 | 110 | 138 | 36 | 52 |
+| Dev 188 | BM25 fallback | 127 | 156 | 170 | 56 | 79 |
+
+Dev macro gold-source recall@10 improved from 71.76% to 88.96%, MRR
+0.505 to 0.760. Dev cached OR p50/p95 122/419 ms versus in-memory BM25
+32/68 ms, including strict lookup, excluding index setup and excluding
+storage/serving costs; not runtime latency. Train MRR 0.545 to 0.797.
+OR and BM25 returned records on all annotated cases. Exact rationale
+coverage at three supplied sources remains only 56/188 despite stronger
+ranking. This is a promising evaluation candidate, not a runtime promotion:
+test the actual verifier with those retrieved excerpts and a frozen
+query-aware excerpt selection policy; assess missing/conflicting evidence
+and independent data before making any decisive public verdict. No paid
+APIs, no dense-vector baseline, no model inference in this benchmark.
+
+Five focused ranker/containment tests passed. Initial full validator had
+570 passes, four intentional model skips, but its JSON parser failed
+because a real dependency deprecation warning on recovery stderr was
+merged into stdout. Fixed separation, retaining warnings and exit checks.
+Two new process regression tests cover valid structured stdout with
+stderr and rejection of nonzero exit. Fresh final full validator:
+572 passes, four intentional model skips, three dependency deprecation
+warnings (two jsonschema, one Starlette/httpx); actual Compose config,
+signed two-user process smoke, stopped readiness and synthetic paired
+restore all passed. The actual recovery warning was retained separately.
+
+## Paired BM25 retrieved-passage verifier diagnostic
+
+The same frozen 60 claims (40 annotated, 20 unannotated), lexical
+corpus and passage/600-character prefix bounds were replayed; the
+strict and zero-hit OR baseline projection must hash to exactly
+`76993f2cfcb899ce51bcd71f10093f6b1ca1d8fdc795c2a4700b8ea22589bc62`
+before any model inference. A third policy preserves nonempty strict
+ranking and uses the fixed BM25 index described above on strict misses.
+The combined canonical input SHA-256 is
+`e45fdc6c3eb1ee6fef30cc9dc0223dac689714e5106aab9c14064f25c62b90d5`.
+Actual isolated seed: 5,183 documents, 9,883 passages. Exact stored
+passage hash and three prior strict/OR parity checks passed; rollback
+and private PostgreSQL shutdown succeeded. Both hash-pinned CPU models
+were initialized separately after rollback. Identical per-claim inputs
+were deduplicated including ordered record identity, hash and excerpt;
+178 unique assessments, 119 nonempty model calls per model, no failures.
+
+| Ranking | Annotated gold source supplied /40 | Gold source in top ten /40 | xsmall match / differ / unknown | FEVER match / differ / unknown |
+|---|---:|---:|---:|---:|
+| Strict | 1 | 1 | 0 / 0 / 40 | 1 / 0 / 39 |
+| OR fallback | 21 | 27 | 9 / 14 / 17 | 10 / 5 / 25 |
+| BM25 fallback | 31 | 36 | 9 / 12 / 19 | 10 / 6 / 24 |
+
+OR baseline results reproduced exactly. On BM25 gold-source-hit cases
+(31), xsmall matched 6, differed 11, abstained 14; FEVER matched 7,
+differed 5, abstained 19. On nine without supplied annotated source,
+xsmall 3/1/5, FEVER 3/1/5. On 20 unannotated open-corpus cases,
+decisive proposal counts OR to BM25: xsmall 8 to 12, FEVER 7 to 7.
+These are not measured false positives. Pooled nonempty CPU p50/p95
+across the distinct paired requests: xsmall 263/331 ms, FEVER
+1737/2082 ms (not production latency).
+
+**Conclusion:** stronger retrieval alone does not improve annotation
+match count or establish a reliable verifier. FEVER produced fewer
+wrong-label proposals than xsmall but BM25 did not improve FEVER
+accuracy; one additional label disagreement. Source hit is not
+rationale containment, and annotation match is not proof of truth.
+Next evaluate predeclared, query-aware bounded contiguous excerpt
+selection without annotation-derived windows, and later independent
+data/representative evidence absence. No runtime changes, no paid
+calls, no public verdict or publishing decision. Two added focused
+tests for frozen baseline and excerpt-aware assessment deduplication;
+full isolated regression 574 passes, four standard model skips,
+two regression warnings plus the retained recovery stderr deprecation.
+Actual Compose config, signed process smoke and synthetic recovery
+passed. The benchmark independently ran both real models.
+
+## Query-aware contiguous evidence window
+
+Frozen policy `idf-contiguous-window-v1`: keep every ranked record and
+its verified original text; select one maximal contiguous whitespace-
+token-bounded substring of at most 600 characters, maximizing the sum
+of corpus-only Unicode casefolded word IDF for distinct query words
+present. Ties choose earliest start, short passages preserved exactly;
+overlong individual tokens skipped, no partial-token window invented.
+No annotation, model score or test split enters excerpt selection.
+Offsets checked against the exact hash-verified stored passage. This
+is a lexical, not syntactic or semantic, selection policy.
+
+`python -m app.scifact_excerpt_benchmark --archive ../../data/benchmarks/scifact/official-data.tar.gz --confirm-disposable`
+from apps/api against a fresh disposable migrated DB. Actual same
+5,183-doc/9,883-passage corpus, 35,545 distinct casefolded terms in
+the window IDF dictionary; IDF construction 0.641s. Fixed train100/dev188
+annotated samples, same BM25 source rankings; actual prior prefix
+source/rationale counts matched exactly. DB rollback and shutdown passed.
+
+| Split | Top-3 prefix → window | Top-3 gains/losses | Top-10 prefix → window | Top-10 gains/losses |
+|---|---:|---:|---:|---:|
+| Train 100 | 30 → 36 | 9 / 3 | 41 → 47 | 9 / 3 |
+| Dev 188 | 56 → 69 | 16 / 3 | 79 → 94 | 17 / 2 |
+
+Dev 608/1759 returned passage windows had nonzero offsets; window
+selection p50/p95 7.4/13.1 ms per ranked query, excluding retrieval,
+IDF initialization and production overhead. Exact rationale containment
+remains limited; this measures the presence of annotated sentences, not
+truth or semantic entailment.
+
+Because containment improved, actual paired model comparison was run
+on the frozen 60 claims with
+`app.scifact_retrieved_nli --query-aware-window` and the existing
+archive, xsmall, FEVER and disposable-DB arguments. Prior strict/OR
+digest and the exact three-policy BM25 baseline digest
+`e45fdc6c3eb1ee6fef30cc9dc0223dac689714e5106aab9c14064f25c62b90d5`
+were verified before inference. The four-policy SHA-256 is
+`8763209955f3ef46de152bd5fc6f73ce4927239d64e6269a86d325e5c2645f56`.
+Both real pinned CPU models ran 179 nonempty calls each, 238 unique
+assessments; no provider failures; prior exact predictions reproduced.
+All 40 annotated cases:
+
+| Model | BM25 prefix match / differ / unknown | BM25 window match / differ / unknown |
+|---|---:|---:|
+| xsmall | 9 / 12 / 19 | 9 / 14 / 17 |
+| FEVER | 10 / 6 / 24 | 11 / 9 / 20 |
+
+FEVER window gold-source-hit (31) 8/8/15; absent-source (9) 3/1/5.
+xsmall window gold-source-hit 6/12/13; absent 3/2/4. Unannotated 20:
+xsmall 12 and FEVER 7 decisive under both BM25 excerpt policies;
+not false-positive labels. Pooled nonempty CPU p50/p95 256/354 ms
+(xsmall) and 1749/2369 ms (FEVER), includes all distinct policies,
+not serving latency. Private seed rollback and DB shutdown passed.
+
+**Decision:** window selection improved evidence containment but did
+not improve either verifier's reliability: FEVER got one additional
+annotation match and three additional disagreements. Do not promote
+the window or model to runtime. Further tiny lexical tweaks on this
+same dev sample are not a substitute for a representative, independent
+verifier evaluation. Use these results to motivate a bounded stronger
+provider comparison with cost/privacy controls, while preserving the
+existing public abstention. No paid calls. Seven new tests (including
+sliding-window brute-force parity and exact prior digest guard), 13
+focused tests, actual fresh full isolated validator 581 passed, four
+standard model skips; separate real model run above. Compose config,
+signed process smoke and synthetic recovery passed.

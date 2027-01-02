@@ -26,6 +26,7 @@ services:
       HF_HUB_OFFLINE: "1"
       TRANSFORMERS_OFFLINE: "1"
       HF_HUB_DISABLE_TELEMETRY: "1"
+      ORT_DISABLE_TELEMETRY: "1"
       OMP_NUM_THREADS: "2"
       MKL_NUM_THREADS: "2"
     networks:

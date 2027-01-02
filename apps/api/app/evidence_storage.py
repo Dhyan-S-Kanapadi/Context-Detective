@@ -7,6 +7,8 @@ import uuid
 from pathlib import Path
 from PIL import Image, UnidentifiedImageError
 
+from .image_formats import SUPPORTED_IMAGE_FORMATS, SUPPORTED_IMAGE_MEDIA
+
 MAX_BYTES = 10 * 1024 * 1024
 
 
@@ -30,11 +32,11 @@ class EvidenceStore:
             except UnicodeDecodeError as exc: raise ValueError("text must be UTF-8") from exc
         elif kind == "image":
             try:
-                with Image.open(resolved) as image:
-                    image.verify()
-                    if image.format not in {"PNG", "JPEG", "WEBP"} or image.width * image.height > 40_000_000:
+                with Image.open(resolved, formats=SUPPORTED_IMAGE_FORMATS) as image:
+                    if image.format not in SUPPORTED_IMAGE_MEDIA or image.width * image.height > 40_000_000:
                         raise ValueError("unsupported or excessive image")
-            except (UnidentifiedImageError, OSError, SyntaxError) as exc: raise ValueError("invalid image") from exc
+                    image.verify()
+            except (UnidentifiedImageError, OSError, SyntaxError, Image.DecompressionBombError) as exc: raise ValueError("invalid image") from exc
         else: raise ValueError("unsupported evidence type")
 
     def stage(self, source: Path) -> tuple[Path, str, int]:

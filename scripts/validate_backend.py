@@ -4,6 +4,7 @@ No Docker daemon, provider credentials, downloaded models or existing database
 are used. Docker Compose v2 is required for config rendering only.
 """
 import argparse
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -71,7 +72,9 @@ def check_compose(base, evidence):
             or evidence["networks"]["evidence_private"].get("internal") is not True
             or worker["environment"].get("CONTEXT_DETECTIVE_OFFLINE_EVIDENCE_ENABLED") != "true"
             or worker["environment"].get("CONTEXT_DETECTIVE_WEB_DISCOVERY_ENABLED") != "false"
-            or worker["environment"].get("CONTEXT_DETECTIVE_IMAGE_DISCOVERY_ENABLED") != "false"):
+            or worker["environment"].get("CONTEXT_DETECTIVE_IMAGE_DISCOVERY_ENABLED") != "false"
+            or any(worker["environment"].get(key) != "1"
+                   for key in ("ORT_DISABLE_TELEMETRY", "HF_HUB_DISABLE_TELEMETRY"))):
         raise ValueError("offline evidence worker is not isolated")
     mounts = [mount for mount in worker["volumes"] if mount.get("target") == "/app/models"]
     if len(mounts) != 1 or mounts[0].get("read_only") is not True or mounts[0].get("type") != "bind":
@@ -84,8 +87,31 @@ def clean_environment():
     env = {key: os.environ[key] for key in
            ("PATH", "HOME", "LANG", "LC_ALL", "LD_LIBRARY_PATH") if key in os.environ}
     return env | {"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",
-                  "HF_HUB_DISABLE_TELEMETRY": "1", "OMP_NUM_THREADS": "2",
+                  "HF_HUB_DISABLE_TELEMETRY": "1", "ORT_DISABLE_TELEMETRY": "1", "OMP_NUM_THREADS": "2",
                   "MKL_NUM_THREADS": "2", "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
+
+
+def run_logged_command(argv, label, *, output, cwd, env, timeout=120, json_stdout=False):
+    """Keep structured stdout exact; preserve warnings separately in stderr."""
+    with ExitStack() as stack:
+        log = stack.enter_context((output / (label + ".log")).open("xb"))
+        stderr = (stack.enter_context((output / (label + ".stderr.log")).open("xb"))
+                  if json_stdout else subprocess.STDOUT)
+        process = subprocess.Popen([str(x) for x in argv], cwd=cwd, env=env,
+                                   stdout=log, stderr=stderr, start_new_session=True)
+        try:
+            code = process.wait(timeout=timeout)
+        except BaseException:
+            # Pytest and smoke can start child processes. Terminate the
+            # isolated process group rather than leaving them behind.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+            raise
+    if code:
+        raise RuntimeError(f"{label} failed; inspect its log")
 
 
 def run(args):
@@ -96,23 +122,9 @@ def run(args):
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     env = clean_environment()
 
-    def command(argv, label, *, cwd=API, add_env=None, timeout=120):
-        with (output / (label + ".log")).open("xb") as log:
-            process = subprocess.Popen([str(x) for x in argv], cwd=cwd, env=env | (add_env or {}),
-                                       stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-            try:
-                code = process.wait(timeout=timeout)
-            except BaseException:
-                # Pytest and smoke can start child processes. Terminate the
-                # isolated process group rather than leaving them behind.
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                process.wait()
-                raise
-        if code:
-            raise RuntimeError(f"{label} failed; inspect its log")
+    def command(argv, label, *, cwd=API, add_env=None, timeout=120, json_stdout=False):
+        run_logged_command(argv, label, output=output, cwd=cwd,
+                           env=env | (add_env or {}), timeout=timeout, json_stdout=json_stdout)
 
     compose = [Path(args.compose_bin).resolve(strict=True)] if args.compose_bin else ["docker", "compose"]
     # Use a clean, explicit env file and project name; config does not start containers.
@@ -168,7 +180,7 @@ def run(args):
         command([sys.executable, "tests/production_process_smoke.py", "--work-dir", output / "smoke",
                  "--confirm-disposable"], "smoke-result",
                 add_env={"DATABASE_URL": smoke_url,
-                         "CONTEXT_DETECTIVE_WORKER_STATUS_FILE": str(output / "smoke-status/status.json")})
+                         "CONTEXT_DETECTIVE_WORKER_STATUS_FILE": str(output / "smoke-status/status.json")}, json_stdout=True)
         smoke = json.loads((output / "smoke-result.log").read_text())
         status_path = output / "smoke-status/status.json"
         from app.worker_health import read_status
@@ -187,7 +199,7 @@ def run(args):
             command([sys.executable, "tests/recovery_drill.py", "--pg-bin", pg,
                      "--work-dir", output / "recovery", "--confirm-disposable"], "recovery-result",
                     add_env={"DATABASE_URL": recovery_source,
-                             "RECOVERY_RESTORE_DATABASE_URL": recovery_target}, timeout=240)
+                             "RECOVERY_RESTORE_DATABASE_URL": recovery_target}, timeout=240, json_stdout=True)
             summary["recovery_drill"] = json.loads((output / "recovery-result.log").read_text())
     finally:
         # Stop only the newly initialized data directory, never a caller's DB.

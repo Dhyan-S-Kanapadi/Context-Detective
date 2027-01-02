@@ -10,6 +10,8 @@ from sqlalchemy import select, func
 from sqlalchemy.dialects.postgresql import insert
 
 from .models import EmbeddingCache, EvidenceEmbedding, EvidenceImage, EvidencePassage, EvidenceSource, Investigation, Job
+from .image_formats import SUPPORTED_IMAGE_FORMATS, SUPPORTED_IMAGE_MEDIA
+from .model_privacy import require_model_privacy
 
 from .pinned_models import CLIP_MODEL as MODEL, CLIP_REVISION as REVISION, verified_clip_snapshot
 DIMENSION = 512
@@ -84,6 +86,7 @@ def clip_dimension(model) -> int:
 class ClipProvider:
     """Lazy CPU-first Sentence Transformers adapter; weights load only here."""
     def __init__(self, model: str = MODEL, revision: str = REVISION, cache_folder: str | None = None, batch_size: int = 16, device: str = "cpu", *, verified_local_cache: str | None = None):
+        require_model_privacy()
         try:
             from sentence_transformers import SentenceTransformer
         except ImportError as exc:
@@ -129,8 +132,18 @@ class ClipProvider:
 
     def embed_images(self, image_paths) -> list[list[float]]:
         from PIL import Image
-        images = [image.convert("RGB") if isinstance(image, Image.Image) else Image.open(Path(image)).convert("RGB") for image in image_paths]
+        images = []
         try:
+            for image in image_paths:
+                if isinstance(image, Image.Image):
+                    if image.width * image.height > MAX_IMAGE_PIXELS:
+                        raise ValueError("image exceeds pixel limit")
+                    images.append(image.convert("RGB"))
+                else:
+                    with Image.open(Path(image), formats=SUPPORTED_IMAGE_FORMATS) as opened:
+                        if opened.width * opened.height > MAX_IMAGE_PIXELS:
+                            raise ValueError("image exceeds pixel limit")
+                        images.append(opened.convert("RGB"))
             return [validate_vector(row, self.identity.dimension) for row in self._model.encode(images, batch_size=self.batch_size, normalize_embeddings=True, show_progress_bar=False)]
         finally:
             for image in images: image.close()
@@ -234,13 +247,12 @@ def _image_snapshot(store, item):
         raw=store.read(key)
         if not raw or hashlib.sha256(raw).hexdigest()!=digest:
             raise ValueError("stored image bytes do not match recorded hash")
-        with Image.open(io.BytesIO(raw)) as opened:
-            supported={"PNG":"image/png","JPEG":"image/jpeg","WEBP":"image/webp"}
-            if (supported.get(opened.format)!=mime or opened.size!=(width,height)
+        with Image.open(io.BytesIO(raw), formats=SUPPORTED_IMAGE_FORMATS) as opened:
+            if (SUPPORTED_IMAGE_MEDIA.get(opened.format)!=mime or opened.size!=(width,height)
                     or width*height>MAX_IMAGE_PIXELS):
                 raise ValueError("stored image metadata or pixel limit mismatch")
             opened.verify()
-        with Image.open(io.BytesIO(raw)) as opened:
+        with Image.open(io.BytesIO(raw), formats=SUPPORTED_IMAGE_FORMATS) as opened:
             opened.load()
             return opened.copy()
     except Exception as exc:

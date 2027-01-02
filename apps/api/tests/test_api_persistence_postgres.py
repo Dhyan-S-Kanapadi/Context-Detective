@@ -140,3 +140,39 @@ def test_oversized_image_rejected_before_original_or_investigation(context):
     assert response.status_code == 413
     records(0)
     assert not list(directory.iterdir())
+
+
+def test_envelope_overflow_rejected_with_real_database(context):
+    nonce, factory, directory, _, records = context
+    from app.request_limits import MAX_INVESTIGATION_BODY_BYTES
+    app = api.create_app(api.Settings("test", "127.0.0.1", 8000, DATABASE_URL, True, str(directory)))
+    with TestClient(app) as client:
+        response = client.post("/api/v1/investigations", data={"claim": nonce},
+                               files={"image": ("too-large.png", b"x" * MAX_INVESTIGATION_BODY_BYTES, "image/png")})
+    assert response.status_code == 413
+    assert response.json()["error"]["code"] == "request_too_large"
+    records(0)
+    assert not directory.exists()
+
+
+def test_max_legal_image_bytes_with_unicode_claim_persist(context):
+    nonce, factory, directory, _, _records = context
+    from app.storage import MAX_UPLOAD_BYTES
+    stream = io.BytesIO()
+    Image.new("RGB", (1, 1), "blue").save(stream, format="PNG")
+    # A valid PNG followed by padding, used solely to reach the exact file byte limit.
+    raw = stream.getvalue() + b"\0" * (MAX_UPLOAD_BYTES - len(stream.getvalue()))
+    assert len(raw) == MAX_UPLOAD_BYTES
+    app = api.create_app(api.Settings("test", "127.0.0.1", 8000, DATABASE_URL, True, str(directory)))
+    with TestClient(app) as client:
+        response = client.post("/api/v1/investigations", data={"claim": nonce + "界"*(2000-len(nonce)), "timezone": "UTC"},
+                               files={"image": ("max.png", raw, "image/png")})
+    assert response.status_code == 202
+    with factory() as session:
+        inv = session.scalar(select(Investigation).where(Investigation.claim.startswith(nonce)))
+        assert inv is not None
+        asset = session.scalar(select(UploadedAsset).where(UploadedAsset.investigation_id == inv.id))
+        job = session.scalar(select(Job).where(Job.investigation_id == inv.id))
+        assert asset is not None and job is not None
+        assert (directory / asset.storage_key).read_bytes() == raw
+        assert asset.sha256 == hashlib.sha256(raw).hexdigest()

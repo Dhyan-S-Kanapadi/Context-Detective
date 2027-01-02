@@ -85,6 +85,8 @@ def offline_environment():
         "CONTEXT_DETECTIVE_NLI_MODEL_DIRECTORY": "/models/nli",
         "HF_HUB_OFFLINE": "1",
         "TRANSFORMERS_OFFLINE": "1",
+        "ORT_DISABLE_TELEMETRY": "1",
+        "HF_HUB_DISABLE_TELEMETRY": "1",
     }
 
 
@@ -100,6 +102,7 @@ def test_offline_worker_rejects_external_discovery(flag):
 
 
 @pytest.mark.parametrize("key", ["HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE",
+                                 "ORT_DISABLE_TELEMETRY", "HF_HUB_DISABLE_TELEMETRY",
                                  "CONTEXT_DETECTIVE_VERIFIED_CLIP_CACHE",
                                  "CONTEXT_DETECTIVE_EVIDENCE_DIRECTORY",
                                  "CONTEXT_DETECTIVE_LOCAL_OCR_ENABLED"])

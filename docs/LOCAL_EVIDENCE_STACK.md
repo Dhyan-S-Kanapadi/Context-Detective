@@ -47,6 +47,27 @@ remaining Python transitives and distro packages are not a complete
 immutable image lock. The OCR adapter records the actual installed engine
 and language-data digest. See [the OCR guide](LOCAL_OCR.md) for limits.
 
+### Model-runtime privacy
+
+[ONNX Runtime 1.32's official privacy documentation](https://github.com/microsoft/onnxruntime/blob/v1.32.0/docs/Privacy.md)
+describes telemetry enabled by default on supported native builds. Calling
+the Python disable function alone may occur after initialization. The
+application therefore sets `ORT_DISABLE_TELEMETRY=1` and
+`HF_HUB_DISABLE_TELEMETRY=1` at package startup, before optional model
+libraries import. Both are explicitly set in the evidence image, isolated
+Compose worker, and backend validation environment. Native local NLI also
+retains the runtime disable call as defense in depth. Local model adapters
+refuse startup if ONNX Runtime or Hugging Face Hub was already imported
+before the application's privacy initialization, or if either setting
+has since changed. In that case restart a fresh worker process; do not
+try to undo initialization in place.
+
+The official variable applies to the cross-platform 1DS telemetry backend;
+legacy Windows ETW behavior is different. It is not proof that every
+dependency is offline. Keep the worker's internal-only network and require
+independent outbound network enforcement on a production host. Do not run
+the local verifier in a process that permits unconsented telemetry.
+
 ## 2. Start the isolated development stack
 
 Use a separate Compose project so the ordinary local volumes are not reused.

@@ -120,7 +120,9 @@ from app.worker import claim_job as real_claim
 root=Path(os.environ['TEST_WORKER_DIR'])
 class TestRunner:
     def run(self, investigation_id, token):
-        (root/'claimed').write_text(str(investigation_id))
+        # Publish the test synchronization marker only after its contents are complete.
+        (root/'claimed.pending').write_text(str(investigation_id))
+        (root/'claimed.pending').replace(root/'claimed')
         deadline=time.monotonic()+15
         while not (root/'release').exists():
             if time.monotonic()>deadline: raise RuntimeError('test runner timeout')

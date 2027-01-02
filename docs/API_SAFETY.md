@@ -182,3 +182,57 @@ configure the reverse proxy and HTTP server for connection limits, request
 header/size limits, timeouts and rate/concurrency limits before public use.
 No shared schema or frontend change. A standalone synthetic private
 Uvicorn check is available via `python scripts/smoke_request_limit.py`.
+
+## Image decoder admission and dependency floors (2026-12-31)
+
+The upload contract permits PNG, JPEG, and WebP. Checking the decoded format
+after `Image.open()` was too late to prevent unrelated Pillow plugins from
+being entered during format identification. A benign 8×8 BMP, presented as a
+PNG filename, demonstrated this on the prior storage implementation: the
+actual BMP plugin was reached once before the request received 415. No
+malicious samples or exploit code are needed to verify this gap.
+
+Upload storage, worker preparation, manifest validation/metadata, stored
+evidence snapshots and CLIP path input now pass the shared PNG/JPEG/WebP
+allowlist into Pillow before identification. Validation still checks exact
+bytes / metadata where applicable, and pixel limits are checked before
+explicit verification or conversion. Unsupported format rejection and
+original-file preservation are unchanged when valid. Trusted, in-memory
+decoded images continue to work for CLIP. The separate offline benchmark
+decoders are not production entry points.
+
+The prior Pillow upper bound (<12) excluded the maintained release with
+security corrections. New dependency floors deliberately require:
+
+- Pillow >=13.0.0,<14.0: [13.0.0 release](https://github.com/python-pillow/Pillow/releases/tag/13.0.0),
+  including fixes after 11.x (e.g. [GHSA-78g4-xqwv-q3g8](https://github.com/python-pillow/Pillow/security/advisories/GHSA-78g4-xqwv-q3g8);
+  [GHSA-pwv6-vv43-88gr](https://github.com/python-pillow/Pillow/security/advisories/GHSA-pwv6-vv43-88gr)).
+  The allowlist is defense in depth, not a replacement for updating dependencies.
+- python-multipart >=0.0.31,<1.0: includes the fixes for
+  [unbounded part headers](https://github.com/Kludex/python-multipart/security/advisories/GHSA-pp6c-gr5w-3c5g),
+  [query-string parsing](https://github.com/Kludex/python-multipart/security/advisories/GHSA-5rvq-cxj2-64vf)
+  and [negative length in direct parse_form](https://github.com/Kludex/python-multipart/security/advisories/GHSA-v9pg-7xvm-68hf).
+- Starlette >=1.11.0,<2.0: includes
+  [form field bounds](https://github.com/Kludex/starlette/security/advisories/GHSA-82w8-qh3p-5jfq)
+  and the Dec 2026 [multipart charset decoding fix](https://github.com/Kludex/starlette/security/advisories/GHSA-g2cf-gvmv-xqv6).
+  FastAPI resolves a compatible Starlette; the explicit floor prevents an
+  older transitive selection. The existing authentication and byte admission
+  guard remains active.
+
+Fresh Python 3.12 resolution installed Pillow 13.0.0, python-multipart
+0.0.37, Starlette 1.11.2, FastAPI 0.170.8, ImageHash 4.3.2; `pip check`
+found no broken requirements. This is a targeted dependency/admission
+hardening step, not a claim of a full package vulnerability audit. A
+production deployment still needs pinned artifact resolution, ongoing
+advisory review, network/rate/concurrency controls, actual container and
+Windows testing, and real-model regression. No paid API calls.
+
+Verification: eight added tests (five unsupported plugin-entry checks and
+three accepted format checks), 39 focused tests, and 656 full isolated
+backend regression passes with four standard real-model skips on fresh
+PostgreSQL 16/pgvector. Compose configurations, separate default signed
+API/worker smoke and the quiesced synthetic recovery drill passed. The
+separate private actual HTTP request-limit smoke still returned 413 before
+the declared oversized body or terminal chunk, without creating an original
+storage directory. No malicious payload was executed and no model weights,
+user data or external APIs were involved.

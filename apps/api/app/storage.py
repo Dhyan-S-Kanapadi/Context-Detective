@@ -6,6 +6,8 @@ from pathlib import Path
 from fastapi import HTTPException, UploadFile
 from PIL import Image, UnidentifiedImageError
 
+from .image_formats import SUPPORTED_IMAGE_FORMATS, SUPPORTED_IMAGE_MEDIA
+
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 MAX_UPLOAD_PIXELS = 40_000_000
 Image.MAX_IMAGE_PIXELS = MAX_UPLOAD_PIXELS
@@ -26,11 +28,11 @@ async def save_upload(upload: UploadFile, directory: str) -> tuple[str, str, int
                 digest.update(chunk)
                 output.write(chunk)
         try:
-            with Image.open(temporary) as image:
+            with Image.open(temporary, formats=SUPPORTED_IMAGE_FORMATS) as image:
                 if image.width * image.height > MAX_UPLOAD_PIXELS:
                     raise HTTPException(413, detail="image exceeds 40 million pixels")
                 image.verify()
-                media_type = {"PNG": "image/png", "JPEG": "image/jpeg", "WEBP": "image/webp"}.get(image.format)
+                media_type = SUPPORTED_IMAGE_MEDIA.get(image.format)
         except Image.DecompressionBombError:
             raise HTTPException(413, detail="image exceeds 40 million pixels")
         except (UnidentifiedImageError, OSError, SyntaxError):

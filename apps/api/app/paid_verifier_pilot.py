@@ -16,6 +16,7 @@ from .scifact_oracle_nli import oracle_cases, insufficient_cases
 from .verification_eval import _provider_input
 from .verification_proposal import evaluate_proposal
 from .verification_cost import BudgetLedger, RATES, usd
+from .verification_budget_store import DurableBudgetStore
 
 MODELS = ("gpt-6-luna", "gpt-6.1-terra")
 MAX_INPUT = MAX_OUTPUT = 4096
@@ -227,7 +228,10 @@ def mock_case(transport, case, model, ledger):
         raise ValueError("only offline MockTransport is supported")
     try:
         encoded = payload(case, model)
-        reservation = ledger.reserve(model, MAX_INPUT, MAX_OUTPUT)
+        if isinstance(ledger, DurableBudgetStore):
+            reservation = ledger.reserve(model, MAX_INPUT, MAX_OUTPUT, request_sha=hashlib.sha256(encoded).hexdigest())
+        else:
+            reservation = ledger.reserve(model, MAX_INPUT, MAX_OUTPUT)
     except (ValueError, KeyError):
         return {"status": "not_attempted", "public_verdict": "insufficient_evidence"}
     try:
@@ -241,7 +245,10 @@ def mock_case(transport, case, model, ledger):
         ledger.settle(reservation, i, o)
     except Exception:
         # Unknown usage/billing remains reserved; no retry, no raw exception.
-        if ledger.pending is reservation:
+        if isinstance(ledger, DurableBudgetStore):
+            # If marking uncertain itself fails, propagate and stop the run.
+            ledger.uncertain(reservation)
+        elif ledger.pending is reservation:
             ledger.uncertain(reservation)
         return {"status": "billing_unverified", "public_verdict": "insufficient_evidence"}
     if ledger.halted:
@@ -293,17 +300,42 @@ def simulated_response(request):
     })
 
 
+def run_durable_mock(cases, path, transport):
+    import httpx
+    if type(transport) is not httpx.MockTransport:
+        raise ValueError("only offline MockTransport is supported")
+    digest = verify_pilot(cases)
+    budget = sum(RATES[m].cost(MAX_INPUT, MAX_OUTPUT) * len(cases) for m in MODELS)
+    ledger = DurableBudgetStore.create(path, digest, budget, len(cases) * len(MODELS))
+    results = {}
+    for model in MODELS:
+        counts = Counter()
+        for case in cases:
+            assessment = mock_case(transport, case, model, ledger)
+            if assessment["public_verdict"] != "insufficient_evidence":
+                raise ValueError("unexpected public verdict")
+            counts[assessment["status"]] += 1
+            if assessment["status"] in {"billing_unverified", "budget_overrun", "not_attempted"}:
+                return {"statuses": {**results, model: dict(counts)}, "journal": ledger.snapshot()}
+        results[model] = dict(counts)
+    return {"statuses": results, "journal": ledger.snapshot()}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", required=True)
     parser.add_argument("--mock", action="store_true", required=True)
+    parser.add_argument("--ledger", help="create new private SQLite rehearsal journal; never overwrite")
     args = parser.parse_args(argv)
     try:
         import httpx
         cases = public_cases(args.archive)
         verify_pilot(cases)
         planned = {m: RATES[m].cost(MAX_INPUT, MAX_OUTPUT) * len(cases) for m in MODELS}
-        results = [run_mock(args.archive, m, httpx.MockTransport(simulated_response), planned[m]) for m in MODELS]
+        if args.ledger:
+            results = run_durable_mock(cases, args.ledger, httpx.MockTransport(simulated_response))
+        else:
+            results = [run_mock(args.archive, m, httpx.MockTransport(simulated_response), planned[m]) for m in MODELS]
         print(json.dumps({"archive_sha256": ARCHIVE_SHA256, "case_sha256": pilot_digest(cases),
                           "cohorts": dict(Counter(c.expected for c in cases)),
                           "planned_text_only_usd": {m: usd(cost) for m, cost in planned.items()},

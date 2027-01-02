@@ -175,3 +175,61 @@ tests) passed. Actual full isolated validation: 604 passes, four standard
 model skips, three regression dependency warnings plus retained recovery
 stderr warning. Real signed API/worker process smoke, Compose rendering
 and synthetic paired recovery passed. No runtime or shared contract wiring.
+
+## Durable local pilot budget journal
+
+The previously mocked sequential ledger was process memory only. The
+new optional local SQLite journal reserves a request before the mock
+preflight or generation. Use a **new** file in a private local directory:
+
+```bash
+mkdir -m 700 ./pilot-journal
+python -m app.paid_verifier_pilot --archive ../../data/benchmarks/scifact/official-data.tar.gz \
+  --mock --ledger ./pilot-journal/pilot.sqlite
+```
+
+Keep a single protected journal for the entire authorized pilot. The
+library refuses to create over an existing path, open a missing
+journal, or use a nonprivate file/directory. It pins the public case
+digest, dated price snapshot, total budget and attempt ceiling. Each
+exact request digest (including candidate model) is unique; a private
+reservation nonce and committed transaction are required for settlement.
+No raw claim, evidence, output, key or real billing record is stored.
+SQLite `BEGIN IMMEDIATE`, synchronous FULL, and a one-active-attempt
+unique constraint serialize admission across independent local
+connections. The reserved amount is committed before the request
+caller can proceed. No network retry or budget reset is implemented.
+
+If a process stops after reservation and before settlement, the pending
+entry remains and blocks all later requests, even a different case.
+Unknown usage is explicitly marked uncertain and remains reserved.
+Known usage above bounds is recorded and halts the pilot; a valid
+settlement is single-use. A process that loses commit acknowledgment
+must not dispatch after reservation or retry after settlement; a
+separate live integration would need explicit reconciliation with a
+provider's billing records. No automatic release of pending/uncertain
+records is provided.
+
+Actual 14 new focused tests include an eight-way concurrent admission
+race across independent SQLite connections (one reservation), a real
+separate Python process exiting with code 73 after committing a
+reservation (reopened journal preserves it and rejects both duplicate
+and different requests), invalid usage/overrun, forged reservation,
+snapshot mismatch, no overwrite/recreation, and mock wire integration.
+The actual 40-case × two-model mock CLI persisted all 80 reservations
+and settlements in one ledger; reopen verified 80 settled, zero pending,
+zero reserved, simulated spend 118,800,000 nano-USD (USD 0.1188),
+SQLite integrity_check ok. The budget recorded 1,081,344,000 nano-USD
+(USD 1.081344) at the planning rates. This is mock accounting, not
+actual billing, real model quality, or a production quota.
+
+Limitations: assumes a trusted host, private local filesystem and
+one retained ledger; it does not prevent deletion/restoration or
+creation of another ledger by an operator. No distributed quota,
+provider invoice reconciliation, power-loss testing, real transport,
+credentials, private-data disclosure or public verdict change.
+
+Actual full isolated validator: **618 passed, four standard real-model
+skips**, three dependency warnings and separately retained recovery
+warning. Signed API/worker process smoke, Compose rendering and synthetic
+paired recovery passed. No Docker container or live billing test.

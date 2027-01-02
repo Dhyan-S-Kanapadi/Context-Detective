@@ -65,3 +65,47 @@ def test_fever_oracle_adapter_does_not_invent_missing_evidence(monkeypatch, scor
     result = evaluate_dataset(dataset, "validation", provider)
     assert result["confusion"]["supports"][expected] == 1
     assert result["correct"] == 0
+
+
+def test_insufficient_selects_cited_complete_sentences_without_model_predictions():
+    from app.scifact_oracle_nli import insufficient_cases
+    corpus = [{"doc_id": 1, "abstract": ["gold unrelated", "Claim concerning study", "claim concerning trial",
+                                         "claim " * 101]},
+              {"doc_id": 2, "abstract": ["Claim concerning study"]},
+              {"doc_id": 3, "abstract": ["claim concerning research"]}]
+    claims = [{"id": 1, "claim": "Claim concerning disease", "evidence": {}, "cited_doc_ids": [2, 1, 1]},
+              {"id": 2, "claim": "annotated", "evidence": {"3": []}, "cited_doc_ids": [3]}]
+    dataset, skipped = insufficient_cases(corpus, claims)
+    assert dataset.cases[0].expected == "unknown"
+    assert [(p.source_id, p.text) for p in dataset.cases[0].premises] == [("1", "Claim concerning study")]
+    assert skipped == {"has_annotated_rationale": 1}
+
+
+def test_insufficient_refuses_missing_cited_document():
+    from app.scifact_oracle_nli import insufficient_cases
+    with pytest.raises(ValueError, match="missing"):
+        insufficient_cases([], [{"id": 1, "claim": "claim", "evidence": {}, "cited_doc_ids": [99]}])
+
+
+def test_insufficient_excludes_cases_without_complete_fitting_sentence():
+    from app.scifact_oracle_nli import insufficient_cases
+    corpus = [{"doc_id": 1, "abstract": ["a" * 601]}, {"doc_id": 2, "abstract": ["fits"]}]
+    rows = [{"id": 1, "claim": "claim", "evidence": {}, "cited_doc_ids": [1, 2]},
+            {"id": 2, "claim": "claim two", "evidence": {}, "cited_doc_ids": [2]},
+            {"id": 3, "claim": "claim three", "evidence": {}, "cited_doc_ids": []}]
+    dataset, skipped = insufficient_cases(corpus, rows)
+    assert [c.case_id for c in dataset.cases] == ["2"]
+    assert skipped == {"no_fitting_sentence": 1, "no_cited_document": 1}
+
+
+def test_insufficient_real_aggregator_counts_false_non_unknown(monkeypatch):
+    from app.scifact_oracle_nli import insufficient_cases, FeverOracleProvider
+    from app.verification_eval import evaluate_dataset
+    dataset, _ = insufficient_cases([{"doc_id": 1, "abstract": ["unrelated"]}],
+                                    [{"id": 1, "claim": "claim", "evidence": {}, "cited_doc_ids": [1]}])
+    provider = object.__new__(FeverOracleProvider)
+    monkeypatch.setattr(provider, "score", lambda *args: ("entailment", 2.0))
+    result = evaluate_dataset(dataset, "validation", provider)
+    assert result["non_unknown_on_unknown_expected"] == 1
+    assert result["confusion"]["unknown"]["supports"] == 1
+    assert result["correct"] == 0

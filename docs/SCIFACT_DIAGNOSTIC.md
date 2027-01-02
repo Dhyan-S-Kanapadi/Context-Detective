@@ -185,3 +185,66 @@ explicit real-model skips, two existing warnings; actual separate API/worker
 process smoke, Compose rendering and synthetic recovery passed. The candidate
 inference results above are from separately executed real CPU-model runs,
 not the standard offline regression.
+
+## Cited abstracts without annotated evidence
+
+The official [SciFact data documentation](https://github.com/allenai/scifact/blob/master/doc/data.md)
+describes cited abstracts without annotated evidence as abstracts in which the
+annotators found no evidence for the claim. Use only the 112 dev claims with
+an empty evidence mapping, and only the abstracts explicitly cited for those
+claims. This does not assume that every unrelated document is irrelevant or
+that the claim itself is false. It evaluates abstention relative to supplied
+text and the published annotation, which can be incomplete.
+
+Before running either model, freeze the selection rule: for each cited document
+(in ascending unique document-ID order), choose the complete sentence of at
+most 600 characters with greatest unique case-folded Unicode word overlap
+with the claim; ties favor original sentence order. No text truncation,
+predictions, model score, or label-dependent ranking. Deduplicate normalized
+selected sentences, skip a case if any cited document has no fitting sentence
+or there are more than 20 unique cited documents, fail closed for missing
+corpus references. Both providers receive exactly the same inputs and
+unchanged proposal and citation grounding rules. Do not tune on these
+development results. This is a sentence-level diagnostic, not a whole-abstract,
+retrieved-distractor or end-to-end factual accuracy measurement.
+
+The verified archive yielded 112 cases with 113 selected sentences,
+all disjoint by claim ID from the 186-case gold-rationale oracle. No negative
+case was omitted; 188 annotated claims were excluded from this cohort.
+Canonical dataset SHA-256:
+`a05f4272958afbf73868dfba6dfb9da2962289c5b590690fec4d2314189a4fdd`.
+
+Run both commands in the previous section with the extra
+`--cohort insufficient` argument. The default remains `--cohort gold`
+and does not change the prior benchmark.
+
+Actual Dec 29, 2026 paired CPU runs, after restoring and verifying the pinned
+archive and both model artifact sets in a fresh cloud workspace:
+
+| Model | Correct unknown / 112 | Wrong support | Wrong contradiction | Wrong conflicting | Non-unknown rate | Latency p50/p95 |
+|---|---:|---:|---:|---:|---:|---:|
+| xsmall | 81 | 3 | 28 | 0 | 31/112 (27.7%) | 70/152 ms |
+| FEVER/ANLI | 98 | 1 | 13 | 0 | 14/112 (12.5%) | 421/1096 ms |
+
+Neither model had a failed assessment. The FEVER candidate abstained more
+appropriately on this labeled insufficient-evidence cohort, but still proposed
+support or contradiction in 14 cases where the expected result was unknown.
+The improvement complements the separate provided-gold diagnostic; these
+cohorts are not a representative production class mix, neither establishes
+claim truth, and the public dev set could overlap training data. No model
+or threshold is promoted. Public reports still abstain. Next evaluate
+retrieved distractors along with correct evidence, and measure a predeclared
+guard on an independently separated validation/holdout sample rather than
+tuning on these dev labels.
+
+Focused regression (actual xsmall model enabled): 41 passed and one
+PostgreSQL-only test skipped in the non-DB run. Both separately executed
+offline CPU diagnostics used the same canonical case digest and the existing
+grounding gate.
+
+Final fresh isolated backend validator with recovery drill: 551 passed,
+four explicit standard real-model skips, two preexisting jsonschema warnings.
+Actual Compose rendering, signed two-user API/worker process smoke, stopped
+worker readiness and synthetic paired backup/restore passed; private
+PostgreSQL shutdown was verified. These checks do not imply production
+deployment or real-model accuracy.

@@ -1,0 +1,79 @@
+"""Evaluate the existing text proposal gate on supplied SciFact gold rationales.
+
+This is an oracle-evidence diagnostic of the pinned model, not open retrieval,
+unknown-class overclaim estimation, a public claim verdict, or image accuracy.
+No thresholds are tuned on the official labeled development split.
+"""
+import argparse
+from collections import Counter
+import json
+import sys
+
+from .scifact_retrieval_benchmark import ARCHIVE_SHA256, load_archive
+from .verification_eval import MAX_PREMISES, MAX_EXCERPT, evaluate_dataset, validate_dataset
+from .local_nli import LocalNliProvider
+
+
+def oracle_cases(corpus, claims):
+    docs = {row["doc_id"]: row["abstract"] for row in corpus}
+    entries, skipped = [], Counter()
+    for row in claims:
+        gold = row["evidence"]
+        if not gold:
+            skipped["no_annotated_rationale"] += 1
+            continue
+        premises, labels = [], set()
+        if len(gold) > MAX_PREMISES:
+            skipped["too_many_documents"] += 1
+            continue
+        for key, rationales in sorted(gold.items(), key=lambda x: int(x[0])):
+            abstracts = docs[int(key)]
+            doc_labels = {r["label"] for r in rationales}
+            if len(doc_labels) != 1 or not doc_labels <= {"SUPPORT", "CONTRADICT"}:
+                raise ValueError("invalid gold labels")
+            labels.update(doc_labels)
+            selected = None
+            for rationale in rationales:
+                indices = rationale["sentences"]
+                if not indices or any(type(i) is not int or not 0 <= i < len(abstracts) for i in indices):
+                    raise ValueError("invalid rationale sentence reference")
+                text = " ".join(abstracts[i] for i in sorted(set(indices)))
+                if text.strip() and len(text) <= MAX_EXCERPT and selected is None:
+                    # First complete rationale that fits; do not truncate or use predictions.
+                    selected = text
+            if selected is None:
+                skipped["rationale_over_excerpt_budget"] += 1
+                break
+            premises.append({"source_id": key, "text": selected})
+        else:
+            if len({" ".join(p["text"].casefold().split()) for p in premises}) != len(premises):
+                skipped["duplicate_premises"] += 1
+                continue
+            expected = "conflicting" if len(labels) == 2 else {"SUPPORT": "supports", "CONTRADICT": "contradicts"}[next(iter(labels))]
+            entries.append({"case_id": str(row["id"]), "group_id": str(row["id"]), "split": "validation",
+                            "claim": row["claim"], "premises": premises, "expected": expected})
+    dataset = {"dataset_id": "scifact-gold-rationale-oracle-dev", "version": "official-archive-11c62128-v1",
+               "kind": "labeled_text_benchmark", "cases": entries}
+    return validate_dataset(json.dumps(dataset, ensure_ascii=False).encode()), dict(skipped)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--archive", required=True)
+    parser.add_argument("--model-directory", required=True)
+    args = parser.parse_args(argv)
+    try:
+        dataset, skipped = oracle_cases(*load_archive(args.archive, "dev"))
+        model = LocalNliProvider(args.model_directory)
+        result = evaluate_dataset(dataset, "validation", model)
+        result.update(archive_sha256=ARCHIVE_SHA256, excluded=skipped,
+                      scope="annotated supplied gold rationale only, no unknown-class evaluation or factual/image verdict")
+        print(json.dumps(result, sort_keys=True))
+        return 0
+    except Exception:
+        print("SciFact oracle diagnostic failed; check pinned archive and model", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,138 @@
+# SciFact evidence quality diagnostic
+
+This is a public scientific-text benchmark, not an evaluation of image authenticity,
+source trust, misinformation in general, or a production verdict. No runtime
+retrieval/verifier behavior, API contract, or public verdict changes.
+
+## Reproducible input
+
+Use the official [SciFact repository](https://github.com/allenai/scifact) for
+Wadden et al., *Fact or Fiction: Verifying Scientific Claims* (EMNLP 2020).
+The authors' [download script](https://github.com/allenai/scifact/blob/master/script/download-data.sh)
+identifies `https://scifact.s3-us-west-2.amazonaws.com/release/latest/data.tar.gz`.
+Claims/annotations are CC BY 4.0; abstract database is ODC-By 1.0, per
+[SciFact's license](https://github.com/allenai/scifact/blob/master/LICENSE.md).
+Keep the archive under the ignored `data/` directory; do not commit it.
+The mutable `latest` URL is not a version pin; the locally downloaded archive
+is pinned by SHA-256 `11c621288d41ac144d29b13b0f8503b3820b7d6e8b1f6ff24dff335c196d76be`.
+The loader checks the exact digest and bounded member lengths/digests before
+parsing the 5,183 abstracts, 809 training claims or 300 labeled development claims.
+No filesystem archive extraction or hidden test set is used.
+
+## Lexical retrieval component
+
+The diagnostic seeds only a new, explicitly confirmed, empty loopback PostgreSQL
+benchmark database (`context_benchmark_scifact_<unique>`), in one transaction
+that always rolls back. It uses the repository's actual passage chunker and
+stored `retrieve_evidence` implementation for parity checks. There are no embedding/cache rows;
+the required query vector is an unused fixed placeholder, not an embedding
+model result. In this diagnostic, source rows are owner-private, artificial
+`example.invalid` URLs are only identifiers, and no originals are imported.
+Do not use the database as a fact-checking knowledge base.
+
+Baseline: the production strict conjunction of PostgreSQL-normalized claim
+terms. Candidate (evaluation only): preserve every nonempty strict result;
+when the strict search yields zero records, attempt a disjunction of the same
+normalized terms with the same lexical rank function, requiring at least two
+lexemes. No query operators enter from raw claim text and no gold labels are
+passed to either search. Metrics deduplicate source IDs within the top 1/5/10
+retrieved **records**, report any annotated source hit, macro source recall and
+MRR. Unannotated claims are excluded rather than treated as negative document
+labels. The development subset is a fixed hashed selection of 100 of 505
+annotated training claims; the labeled dev split contains 188 annotated claims.
+There are no exact claim ID or normalized text overlaps between these sets;
+29 gold source documents overlap (both use the same fixed corpus). This is
+not an unseen-document split or an evaluation of hybrid ranking. To avoid
+re-parsing all abstract text for hundreds of queries, the benchmark computes
+the same PostgreSQL tsvectors once into a transaction-local indexed temporary
+table and uses the same rank and tie order. The first three queries of each
+split compare both cached rankings to the original runtime strict query and
+the experimental uncached query; mismatch fails the run. The temporary table
+is rolled back. An initial uncached full run was interrupted because it was
+slow and produced no metrics. No production query latency, index deployment or hybrid model
+quality is claimed.
+
+From `apps/api`, with a fresh migrated disposable PostgreSQL database and URL:
+
+```bash
+python -m app.scifact_retrieval_benchmark \
+  --archive ../../data/benchmarks/scifact/official-data.tar.gz \
+  --split train --confirm-disposable
+python -m app.scifact_retrieval_benchmark \
+  --archive ../../data/benchmarks/scifact/official-data.tar.gz \
+  --split dev --confirm-disposable
+```
+
+### Actual Dec 29, 2026 retrieval results
+
+5,183 abstracts produced 9,883 passages using the current chunker. The
+predeclared exact-ranking parity checks passed on all three training and all
+three development queries for both strict and relaxed lexical paths. Both
+benchmark runs rolled back their corpus and temporary index; the fresh
+private PostgreSQL server stopped. Results (annotated claims with at least one
+gold document retrieved, within the indicated record budget):
+
+| Split | Policy | Top 1 | Top 5 | Top 10 | Macro recall@10 | MRR@10 |
+|---|---|---:|---:|---:|---:|---:|
+| Training subset (100) | Strict | 11 | 11 | 11 | 10.33% | 0.110 |
+| Training subset (100) | Zero-hit OR fallback | 45 | 67 | 76 | 72.50% | 0.545 |
+| Official dev (188) | Strict | 14 | 14 | 14 | 7.09% | 0.074 |
+| Official dev (188) | Zero-hit OR fallback | 73 | 125 | 138 | 71.76% | 0.505 |
+
+Strict retrieval returned no records for 88/100 training and 174/188 dev
+claims; the fallback returned at least one record for every annotated claim.
+That does **not** establish candidate precision for claims without annotated
+evidence: the more permissive match can retrieve irrelevant text. Do not use
+this result to claim accuracy of full hybrid CLIP ranking or the correctness
+of a verdict. The experimental policy is intentionally not enabled in the
+runtime. Next compare it with real hybrid ranking on labeled data, including
+negative/distractor cases, before considering a runtime change. No threshold
+was selected on the official dev split.
+
+## Existing text proposal gate with oracle evidence
+
+The separate oracle diagnostic supplies the existing pinned offline NLI model
+and proposal/grounding gate with annotated rationales, rather than retrieved
+passages. One complete fitting rationale is chosen per annotated document
+(first in the published annotation order; no clipping or model-based choices),
+with document-level support/contradiction labels combined at claim level.
+Unannotated cases are excluded, so **no unknown-class overclaim rate** can be
+estimated. No threshold is calibrated on this labeled development split.
+
+```bash
+python -m app.scifact_oracle_nli \
+  --archive ../../data/benchmarks/scifact/official-data.tar.gz \
+  --model-directory ../../models/nli_deberta_xsmall
+```
+
+Actual Dec 29, 2026 run: the official pinned xsmall ONNX model successfully
+re-downloaded (87,377,068 bytes; SHA-256
+`21b14751a95520953bfcc607ceeb617de7cbeaeb6d60f4c8966716c743985337`),
+with unchanged verified tokenizer/config. Eight actual local NLI tests passed,
+including both previously skipped real model tests. A separate real-model
+PostgreSQL focused suite passed 29 tests including the actual worker proposal,
+benchmark guards and synthetic fallback owner-isolation checks. On the SciFact dev oracle
+sample: 186 evaluated (112 without annotated rationales, 2 over the excerpt
+budget excluded). 69 correct (37.1%), 85 non-unknown proposals (45.7% coverage),
+69/85 correct among non-unknown proposals (81.2%); 16 wrong non-unknown
+proposals, 101 unknown predictions, no provider/grounding failures.
+
+| Gold | Supports | Contradicts | Conflicting | Unknown |
+|---|---:|---:|---:|---:|
+| Supports (123) | 36 | 11 | 1 | 75 |
+| Contradicts (63) | 4 | 33 | 0 | 26 |
+
+Even when annotated evidence is supplied, this model makes incorrect decisive
+text proposals. Do not promote its output or tune on this dev result. The
+public report remains abstaining. Stronger task-specific candidate validation
+should follow; SciFact's public dev set does not establish an untouched hidden
+test set or absence of model-training contamination.
+
+Final isolated backend validator with recovery flag: 543 passed, four
+explicit real-model skips (the release validator intentionally ignores model
+variables), two existing warnings, process and synthetic recovery smoke passed.
+A separate earlier 29-test focused run included actual restored NLI against
+PostgreSQL. The concurrent initial regression exposed a test-only race where
+a worker marker existed before its contents were written; atomically publishing
+the marker removed that race without weakening lifecycle assertions. No runtime
+worker code was modified.

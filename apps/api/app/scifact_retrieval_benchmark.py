@@ -169,19 +169,20 @@ def prepare_lexical_cache(session):
     session.execute(text("ANALYZE scifact_lexical_cache"))
 
 
-def cached_search(session, query, *, relax=False):
+def cached_search(session, query, *, relax=False, return_records=False):
     # Only these fixed SQL fragments are selected by code. Claim text remains
     # bound data. This compares the same lexical scoring over cached tsvectors.
     query_expression = ("CAST(replace(CAST(strict AS text), ' & ', ' | ') AS tsquery)"
                         if relax else "strict")
     node_filter = "AND numnode(strict) >= 3" if relax else ""
-    return list(session.execute(text(f"""
+    result = session.execute(text(f"""
         WITH query_terms AS (SELECT plainto_tsquery('english', :query) AS strict),
         terms AS (SELECT strict, {query_expression} AS search FROM query_terms)
-        SELECT source_id FROM scifact_lexical_cache CROSS JOIN terms
+        SELECT source_id, passage_id FROM scifact_lexical_cache CROSS JOIN terms
         WHERE document @@ search {node_filter}
         ORDER BY ts_rank_cd(document, search) DESC, passage_id LIMIT :limit
-    """), {"query": query, "limit": LIMIT}).scalars())
+    """), {"query": query, "limit": LIMIT})
+    return list(result.tuples()) if return_records else list(result.scalars())
 
 
 def stats(cases, strict, relaxed):

@@ -248,3 +248,89 @@ Actual Compose rendering, signed two-user API/worker process smoke, stopped
 worker readiness and synthetic paired backup/restore passed; private
 PostgreSQL shutdown was verified. These checks do not imply production
 deployment or real-model accuracy.
+
+## Ranked corpus passages with actual text inference
+
+Predeclared evaluation-only policy: hash-order the official dev claim IDs
+with seed `scifact-ranked-passage-v1`, select first 40 annotated and 20
+unannotated claims without using model scores. Same fixed 5,183-abstract
+corpus and existing chunker/lexical rank. Compare strict retrieval with the
+zero-hit OR fallback, preserving every nonempty strict ranking. Retrieve
+the same top ten ranked passage records; select first three source-distinct
+records in their ranked order. Read the exact private benchmark DB rows and
+verify passage hashes; use first 600 characters as the current citable
+excerpt rule (not necessarily a complete annotated rationale).
+The first three cases check exact strict record ranking against the actual
+retrieval function, and relaxed source ranking against the uncached
+experimental query. All corpus inserts roll back before model inference.
+No vector rows, no model-based query selection, no private or live data.
+
+Score identical inputs using each pinned local model and the existing
+proposal/grounding gate. The same strict/fallback input within a claim
+is assessed once per model. Report separately annotated claims with a gold
+source among the three supplied excerpts, annotated claims without one,
+and unannotated claims. An annotated source hit is not evidence that its
+retrieved excerpt contains the annotated rationale; a proposal agreeing
+with the annotation does not prove factual correctness, and disagreement
+without a gold hit is not proof the retrieved passage is false. Unknown
+annotation on an open corpus is not a gold unknown label. Unannotated
+non-unknown proposals are counts, **not** false-positive labels. Empty
+retrieval is an honest unknown without a model call. No thresholds tuned,
+no held-out or hybrid/visual quality claim, no runtime promotion.
+
+```bash
+# Fresh migrated private loopback database only. DATABASE_URL must use
+# context_benchmark_scifact_<unique>; this command rolls back all inserts.
+cd apps/api
+HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 \
+python -m app.scifact_retrieved_nli \
+  --archive ../../data/benchmarks/scifact/official-data.tar.gz \
+  --xsmall-directory ../../models/nli_deberta_xsmall \
+  --fever-directory ../../models/fever_deberta --confirm-disposable
+```
+
+Actual Dec 30, 2026 run: 60 frozen claims, 5,183 corpus abstracts,
+9,883 indexed passages; identical canonical ranked-excerpt input SHA-256
+`76993f2cfcb899ce51bcd71f10093f6b1ca1d8fdc795c2a4700b8ea22589bc62`
+for both providers. Exact strict passage parity and relaxed source parity
+passed on the first three fixed cases. Both policies were scored on the
+same inputs; 119 unique claim/context assessments, 60 actual model calls
+per provider because 59 strict contexts were empty and the single nonempty
+strict context was reused. The private DB transaction rolled back before
+inference; verified it remained empty and the private server stopped.
+
+| Retrieval | Cases with nonempty context / 60 | Annotated gold source within supplied 3 / 40 | Gold within top 10 records / 40 |
+|---|---:|---:|---:|
+| Strict | 1 | 1 | 1 |
+| Zero-hit OR fallback | 60 | 21 | 27 |
+
+Fallback proposals compared to published annotations:
+
+| Cohort | Model | Agrees with annotation | Differs from annotation | Unknown |
+|---|---|---:|---:|---:|
+| Annotated, gold source in excerpts (21) | xsmall | 2 | 10 | 9 |
+| Annotated, gold source in excerpts (21) | FEVER | 5 | 5 | 11 |
+| Annotated, no gold source in excerpts (19) | xsmall | 7 | 4 | 8 |
+| Annotated, no gold source in excerpts (19) | FEVER | 5 | 0 | 14 |
+| Unannotated (20) | xsmall | N/A | N/A | 12 |
+| Unannotated (20) | FEVER | N/A | N/A | 13 |
+
+Across 40 annotated claims, 9 vs 10 matched annotations, 14 vs 5 differed,
+17 vs 25 unknown. Among the unannotated 20, xsmall produced 8 non-unknown
+(7 contradict, 1 conflicting), FEVER 7 (4 contradict, 3 support); these
+are not measured false positives. Strict 59/60 empty, so the xsmall
+baseline was all unknown; FEVER matched one annotated support claim and
+abstained on the other 59. Neither had provider/grounding failures.
+Nonempty context p50/p95 CPU proposal latency: xsmall 281/459 ms,
+FEVER 2012/3126 ms. This is the first actual text-only ranked corpus
+retrieval plus pinned-model comparison, not end-to-end image verification.
+Evidence quality and retrieval ranking remain material bottlenecks;
+the added recall still produces irrelevant or incomplete context, and
+even gold document presence does not imply gold rationale. Do not
+promote the fallback or either verifier to a decisive public verdict.
+
+Four new focused tests; combined focused run 22 passed and one DB-only skip.
+Final fresh isolated validator with recovery: 565 passed, 4 explicit
+standard real-model skips, 2 preexisting warnings, real Compose configuration,
+signed two-user API/worker smoke, stopped readiness and synthetic restore
+passed. Actual pinned models separately executed above.

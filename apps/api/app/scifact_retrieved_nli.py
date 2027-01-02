@@ -1,0 +1,210 @@
+"""Benchmark-only paired lexical retrieval and text-proposal diagnostic.
+
+No external provider, runtime promotion, or factual/visual verdict. A gold
+source hit is not a gold rationale hit. Unannotated cases have no labeled truth.
+"""
+import argparse
+from collections import Counter
+import hashlib
+import json
+import math
+import os
+import sys
+import time
+
+from sqlalchemy import func, select
+from .db import session_factory
+from .models import EvidenceSource, EvidencePassage
+from .scifact_retrieval_benchmark import (
+    ARCHIVE_SHA256, OWNER, IDENTITY, VECTOR, LIMIT, load_archive, prepare,
+    check_disposable, seed, prepare_lexical_cache, cached_search, source_id, relaxed_search,
+)
+from .retrieval import retrieve_evidence
+from .verification import MAX_EXCERPT, ResolvedCitation
+from .verification_proposal import VerificationInput, run_proposal, provider_identity
+from .scifact_oracle_nli import FeverOracleProvider
+from .local_nli import LocalNliProvider
+
+SEED = "scifact-ranked-passage-v1"
+SOURCE_LIMIT = 3
+COUNT_ANNOTATED = 40
+COUNT_UNANNOTATED = 20
+POLICIES = ("strict", "zero-hit-or-fallback")
+DECISIVE = {"supports", "contradicts", "conflicting"}
+
+
+def select_sample(claims):
+    def rank(row):
+        return hashlib.sha256(f"{SEED}:{row['id']}".encode()).hexdigest()
+    annotated = sorted((r for r in claims if r["evidence"]), key=rank)
+    unannotated = sorted((r for r in claims if not r["evidence"]), key=rank)
+    if len(annotated) < COUNT_ANNOTATED or len(unannotated) < COUNT_UNANNOTATED:
+        raise ValueError("insufficient benchmark cohorts")
+    return annotated[:COUNT_ANNOTATED] + unannotated[:COUNT_UNANNOTATED]
+
+
+def expected_label(row):
+    labels = {r["label"] for rationales in row["evidence"].values() for r in rationales}
+    if not labels:
+        return "unannotated"
+    if not labels <= {"SUPPORT", "CONTRADICT"}:
+        raise ValueError("invalid annotation")
+    return "conflicting" if len(labels) == 2 else {"SUPPORT": "supports", "CONTRADICT": "contradicts"}[next(iter(labels))]
+
+
+def choose_records(ranked):
+    """Three distinct sources from the same top-ten ranked passage records."""
+    if len(ranked) > LIMIT:
+        raise ValueError("ranking exceeds bound")
+    seen, selected = set(), []
+    for sid, pid in ranked:
+        if sid not in seen:
+            seen.add(sid)
+            selected.append((sid, pid))
+            if len(selected) == SOURCE_LIMIT:
+                break
+    return selected
+
+
+def resolve_records(session, ranked):
+    evidence = []
+    for sid, pid in choose_records(ranked):
+        record, source = session.execute(
+            select(EvidencePassage, EvidenceSource)
+            .join(EvidenceSource, EvidencePassage.source_id == EvidenceSource.id)
+            .where(EvidencePassage.id == pid, EvidenceSource.id == sid,
+                   EvidenceSource.owner_scope == OWNER, EvidenceSource.visibility == "private")
+        ).one()
+        if hashlib.sha256(record.text.encode()).hexdigest() != record.content_hash:
+            raise ValueError("stored passage hash mismatch")
+        excerpt = record.text[:MAX_EXCERPT]
+        if not excerpt.strip():
+            raise ValueError("blank excerpt")
+        evidence.append(ResolvedCitation(str(pid), str(sid), "passage", record.content_hash,
+                                         source.content_hash, source.title, source.source_url,
+                                         None, None, excerpt, "not_applicable"))
+    return tuple(evidence)
+
+
+def build_cases(session, sample):
+    for index, row in enumerate(sample):
+        query = row["claim"]
+        strict = cached_search(session, query, return_records=True)
+        # Verify exact passage IDs as well as source order on fixed first 3.
+        if index < 3:
+            actual = retrieve_evidence(session, owner_scope=OWNER, identity=IDENTITY,
+                                       query_vector=VECTOR, query_text=query, limit=LIMIT)
+            if strict != [(h.source_id, h.passage_id) for h in actual]:
+                raise ValueError("strict cached record ranking differs")
+            if [sid for sid, _ in cached_search(session, query, relax=True, return_records=True)] != relaxed_search(session, query):
+                raise ValueError("relaxed source parity differs")
+        fallback = strict or cached_search(session, query, relax=True, return_records=True)
+        gold = {str(source_id(int(k))) for k in row["evidence"]}
+        for policy, ranked in zip(POLICIES, (strict, fallback)):
+            evidence = resolve_records(session, ranked)
+            yield {
+                "case_id": row["id"], "policy": policy, "expected": expected_label(row),
+                "gold_source_hit": bool(gold & {e.source_id for e in evidence}),
+                "gold_top10_hit": bool(gold & {str(sid) for sid, _ in ranked}),
+                "request": VerificationInput(query, "0" * 64, evidence),
+            }
+
+
+def canonical_digest(cases):
+    # Snapshot exactly the provider inputs and labels, without model scores.
+    records = [{"case_id": c["case_id"], "policy": c["policy"], "expected": c["expected"],
+                "gold_source_hit": c["gold_source_hit"], "gold_top10_hit": c["gold_top10_hit"],
+                "claim": c["request"].claim, "evidence": [
+                    {"evidence_id": row.evidence_id, "source_id": row.source_id,
+                     "source_hash": row.source_hash, "record_hash": row.record_hash,
+                     "excerpt": row.excerpt} for row in c["request"].evidence
+                ]} for c in cases]
+    return hashlib.sha256(json.dumps(records, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def assess_prediction(provider, request):
+    assessment = run_proposal(provider, request)
+    if assessment.get("public_verdict") != "insufficient_evidence":
+        return "invalid_assessment"
+    status = assessment.get("status")
+    if status in {"rejected", "provider_unavailable"}:
+        return status
+    if not request.evidence:
+        return "unknown" if assessment.get("reason") == "no_citable_context" else "invalid_assessment"
+    claim = next((check for check in assessment.get("checks", ()) if check.get("aspect") == "claim"), {})
+    prediction = claim.get("status")
+    return prediction if prediction in DECISIVE | {"unknown"} else "invalid_assessment"
+
+
+def assess_cases(cases, provider):
+    # Score identical strict/fallback requests only once per paired claim.
+    previous = {}
+    groups, runtimes = {}, []
+    for c in cases:
+        key = (c["case_id"], tuple(e.evidence_id for e in c["request"].evidence))
+        if key not in previous:
+            started = time.monotonic()
+            previous[key] = assess_prediction(provider, c["request"])
+            if c["request"].evidence:
+                runtimes.append((time.monotonic() - started) * 1000)
+        prediction = previous[key]
+        group = ("unannotated" if c["expected"] == "unannotated" else
+                 "annotated_gold_source_hit" if c["gold_source_hit"] else "annotated_no_gold_source_hit")
+        row = groups.setdefault((c["policy"], group), Counter())
+        row["cases"] += 1
+        row["nonempty"] += bool(c["request"].evidence)
+        row["top10_gold_hit"] += c["gold_top10_hit"]
+        row["pred_" + prediction] += 1
+        if c["expected"] != "unannotated" and prediction in DECISIVE:
+            row["matches_annotation" if prediction == c["expected"] else "differs_from_annotation"] += 1
+    ordered = sorted(runtimes)
+    return {"provider": provider_identity(provider), "unique_assessments": len(previous),
+            "model_calls": len(runtimes),
+            "nonempty_p50_ms": round(ordered[math.ceil(.5 * len(ordered))-1], 3) if ordered else None,
+            "nonempty_p95_ms": round(ordered[math.ceil(.95 * len(ordered))-1], 3) if ordered else None,
+            "groups": [{"policy": p, "cohort": g, **dict(v)} for (p, g), v in groups.items()]}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--archive", required=True)
+    parser.add_argument("--xsmall-directory", required=True)
+    parser.add_argument("--fever-directory", required=True)
+    parser.add_argument("--confirm-disposable", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        url = os.environ.get("DATABASE_URL", "")
+        check_disposable(url, args.confirm_disposable)
+        corpus, claims = load_archive(args.archive, "dev")
+        documents, _ = prepare(corpus, claims, "dev")
+        sample = select_sample(claims)
+        factory = session_factory(url)
+        with factory() as session:
+            try:
+                passages = seed(session, documents)
+                prepare_lexical_cache(session)
+                cases = list(build_cases(session, sample))
+                case_hash = canonical_digest(cases)
+            finally:
+                session.rollback()
+        with factory() as session:
+            if session.scalar(select(func.count()).select_from(EvidenceSource)):
+                raise ValueError("benchmark did not roll back")
+        # Separate model initialization after the database transaction is done.
+        results = []
+        for cls, model_dir in ((LocalNliProvider, args.xsmall_directory), (FeverOracleProvider, args.fever_directory)):
+            provider = cls(model_dir)
+            results.append(assess_cases(cases, provider))
+            del provider
+        print(json.dumps({"archive_sha256": ARCHIVE_SHA256, "case_sha256": case_hash,
+                          "claims": len(sample), "policies": POLICIES, "corpus_documents": len(documents),
+                          "passages": passages, "results": results,
+                          "scope": "lexical-only ranked passage diagnostic, no hidden-test or factual truth claim"}, sort_keys=True))
+        return 0
+    except Exception:
+        print("SciFact ranked-passage diagnostic failed; verify local database and pinned assets", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
